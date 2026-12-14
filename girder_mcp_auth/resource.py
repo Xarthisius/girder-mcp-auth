@@ -1,0 +1,88 @@
+"""Make an MCP server a resource server for a Girder running the ``mcp_auth`` plugin.
+
+Needs the ``resource`` extra. Must not import Girder: MCP servers run as separate services
+(mcp-auth D11). The ``mcp`` SDK does most of the work — protected-resource metadata (RFC 9728),
+``401``/``403`` with ``WWW-Authenticate``, expiry and audience checks; this module supplies the
+token verifier and a Girder client acting as the caller.
+"""
+
+import hashlib
+
+import httpx2
+from cachetools import TTLCache
+from girder_client import GirderClient
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
+from mcp.server.mcpserver import MCPServer
+
+#: Seconds a positive introspection answer is reused, so not every tool call is a Girder round
+#: trip. The trade: a revoked token keeps working here this long (mcp-auth D15).
+CACHE_SECONDS = 60
+
+
+class IntrospectionVerifier:
+    """Checks a bearer token with the plugin's self-introspection endpoint (mcp-auth D15).
+
+    The SDK then checks expiry and, with ``validate_token_resource``, that the token was issued
+    for this server.
+    """
+
+    def __init__(self, girder_url):
+        self.issuer = girder_url
+        self.url = f'{girder_url}/api/v1/mcp_auth/introspect'
+        self._cache = TTLCache(maxsize=10_000, ttl=CACHE_SECONDS)
+
+    async def verify_token(self, token):
+        key = hashlib.sha256(token.encode()).hexdigest()
+        if key in self._cache:
+            return self._cache[key]
+        # Girder reads tokens from Girder-Token, never Authorization (mcp-auth D9).
+        async with httpx2.AsyncClient() as client:
+            resp = await client.get(self.url, headers={'Girder-Token': token})
+        resp.raise_for_status()  # Girder unreachable is an outage, not a bad token
+        info = resp.json()
+        if not info['active'] or info['iss'] != self.issuer:
+            return None
+        self._cache[key] = AccessToken(
+            token=token,
+            client_id=info['client_id'],
+            scopes=info['scope'].split(),
+            expires_at=info['exp'],
+            resource=info['aud'],
+            subject=info['sub'],
+            claims={'iss': info['iss']},
+        )
+        return self._cache[key]
+
+
+class GirderMCPServer(MCPServer):
+    """An ``MCPServer`` whose callers are users of one Girder.
+
+    :param girder_url: the Girder's origin, which is also its issuer (mcp-auth D17).
+    :param resource_url: this MCP endpoint's URL exactly as users enter it; it must be one of the
+        Girder's ``mcp_auth.resource_servers``.
+    :param scopes: every scope the tools need. Clients request them all at sign-in, and a token
+        missing one is answered ``403 insufficient_scope``.
+    """
+
+    def __init__(self, name, *, girder_url, resource_url, scopes, **kwargs):
+        self.girder_url = girder_url.rstrip('/')
+        super().__init__(
+            name,
+            token_verifier=IntrospectionVerifier(self.girder_url),
+            auth=AuthSettings(
+                issuer_url=self.girder_url,
+                resource_server_url=resource_url,
+                required_scopes=list(scopes),
+                validate_token_resource=True,
+            ),
+            **kwargs,
+        )
+
+    def girder(self):
+        """A Girder client acting as the caller of the current tool, with only their token's
+        scopes (mcp-auth D3, D10)."""
+        client = GirderClient(apiUrl=f'{self.girder_url}/api/v1')
+        client.setToken(get_access_token().token)
+        return client

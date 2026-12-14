@@ -22,8 +22,14 @@ plugin = [
   "girder>=5.0.25",
   "girder-oauth>=5.0.25",
 ]
+# girder_mcp_auth.resource, for MCP servers; no Girder.
+resource = [
+  "cachetools>=5",
+  "girder-client>=3.2",
+  "mcp>=2.3,<3",
+]
 test = [
-  "girder-mcp-auth[plugin]",
+  "girder-mcp-auth[plugin,resource]",
   "pytest",
   "pytest-cov",
   "pytest-girder>=5.0.25",

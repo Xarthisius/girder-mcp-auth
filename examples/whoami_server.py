@@ -1,0 +1,56 @@
+"""A minimal MCP server for any Girder running the mcp_auth plugin: who am I, and my folders.
+
+Register its URL in the Girder's ``mcp_auth.resource_servers`` first, then::
+
+    pip install 'girder-mcp-auth[resource]'
+    GIRDER_URL=https://girder.example.org MCP_URL=http://localhost:8000/mcp \\
+        python examples/whoami_server.py
+
+Nothing here is project-specific: it calls core Girder endpoints that accept narrow scopes.
+"""
+
+import os
+from urllib.parse import urlsplit
+
+from girder_mcp_auth.resource import GirderMCPServer
+
+MCP_URL = os.environ['MCP_URL']
+
+mcp = GirderMCPServer(
+    'Girder example',
+    girder_url=os.environ['GIRDER_URL'],
+    resource_url=MCP_URL,
+    scopes=['core.user_info.read', 'core.data.read'],
+)
+
+
+@mcp.tool()
+def whoami() -> dict:
+    """The Girder user this connection acts as."""
+    user = mcp.girder().get('user/me')
+    return {
+        'login': user['login'],
+        'name': f'{user["firstName"]} {user["lastName"]}',
+        'email': user['email'],
+    }
+
+
+@mcp.tool()
+def list_my_folders() -> list[dict]:
+    """The top-level folders in your Girder account."""
+    girder = mcp.girder()
+    me = girder.get('user/me')
+    return [
+        {'id': folder['_id'], 'name': folder['name'], 'public': folder['public']}
+        for folder in girder.listFolder(me['_id'], 'user')
+    ]
+
+
+if __name__ == '__main__':
+    url = urlsplit(MCP_URL)
+    mcp.run(
+        'streamable-http',
+        host=os.environ.get('HOST', '127.0.0.1'),
+        port=url.port or 8000,
+        streamable_http_path=url.path,
+    )
