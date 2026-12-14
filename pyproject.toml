@@ -26,6 +26,7 @@ plugin = [
 resource = [
   "cachetools>=5",
   "girder-client>=3.2",
+  "httpx2>=2.10",
   "mcp>=2.3,<3",
 ]
 test = [
@@ -35,6 +36,7 @@ test = [
   "pytest-girder>=5.0.25",
   "ruff",
   "trustme>=1.2",
+  "uvicorn>=0.31.1",
 ]
 
 [project.entry-points."girder.plugin"]
