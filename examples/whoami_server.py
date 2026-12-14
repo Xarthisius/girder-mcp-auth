@@ -7,6 +7,9 @@ Register its URL in the Girder's ``mcp_auth.resource_servers`` first, then::
         python examples/whoami_server.py
 
 Nothing here is project-specific: it calls core Girder endpoints that accept narrow scopes.
+
+Optional: ``GIRDER_API_URL`` to reach Girder's API somewhere other than ``$GIRDER_URL/api/v1``
+(in a cluster, ``http://girder:8080/api/v1``); ``HOST`` to listen on (default 127.0.0.1).
 """
 
 import os
@@ -21,6 +24,7 @@ mcp = GirderMCPServer(
     girder_url=os.environ['GIRDER_URL'],
     resource_url=MCP_URL,
     scopes=['core.user_info.read', 'core.data.read'],
+    api_url=os.environ.get('GIRDER_API_URL'),
 )
 
 

@@ -28,9 +28,9 @@ class IntrospectionVerifier:
     for this server.
     """
 
-    def __init__(self, girder_url):
-        self.issuer = girder_url
-        self.url = f'{girder_url}/api/v1/mcp_auth/introspect'
+    def __init__(self, issuer, api_url):
+        self.issuer = issuer
+        self.url = f'{api_url}/mcp_auth/introspect'
         self._cache = TTLCache(maxsize=10_000, ttl=CACHE_SECONDS)
 
     async def verify_token(self, token):
@@ -64,13 +64,16 @@ class GirderMCPServer(MCPServer):
         Girder's ``mcp_auth.resource_servers``.
     :param scopes: every scope the tools need. Clients request them all at sign-in, and a token
         missing one is answered ``403 insufficient_scope``.
+    :param api_url: where this server reaches Girder's API, when not at ``girder_url`` — for
+        example in-cluster (``http://girder:8080/api/v1``), skipping the public proxy.
     """
 
-    def __init__(self, name, *, girder_url, resource_url, scopes, **kwargs):
+    def __init__(self, name, *, girder_url, resource_url, scopes, api_url=None, **kwargs):
         self.girder_url = girder_url.rstrip('/')
+        self.api_url = (api_url or f'{self.girder_url}/api/v1').rstrip('/')
         super().__init__(
             name,
-            token_verifier=IntrospectionVerifier(self.girder_url),
+            token_verifier=IntrospectionVerifier(self.girder_url, self.api_url),
             auth=AuthSettings(
                 issuer_url=self.girder_url,
                 resource_server_url=resource_url,
@@ -83,6 +86,6 @@ class GirderMCPServer(MCPServer):
     def girder(self):
         """A Girder client acting as the caller of the current tool, with only their token's
         scopes (mcp-auth D3, D10)."""
-        client = GirderClient(apiUrl=f'{self.girder_url}/api/v1')
+        client = GirderClient(apiUrl=self.api_url)
         client.setToken(get_access_token().token)
         return client

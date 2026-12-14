@@ -83,7 +83,7 @@ def test_does_not_import_girder():
 def test_verifier(girder, user, make_mcp_token):
     origin, mcpUrl = girder
     token = make_mcp_token(user, scope=SCOPES, resource=mcpUrl)
-    verifier = IntrospectionVerifier(origin)
+    verifier = IntrospectionVerifier(origin, f'{origin}/api/v1')
 
     access = asyncio.run(verifier.verify_token(token['_id']))
     assert access.scopes == SCOPES
@@ -94,14 +94,30 @@ def test_verifier(girder, user, make_mcp_token):
     # Cached: a revoked token keeps working for up to CACHE_SECONDS (D15).
     Token().remove(token)
     assert asyncio.run(verifier.verify_token(token['_id'])) == access
-    assert asyncio.run(IntrospectionVerifier(origin).verify_token(token['_id'])) is None
+    fresh = IntrospectionVerifier(origin, f'{origin}/api/v1')
+    assert asyncio.run(fresh.verify_token(token['_id'])) is None
 
 
 def test_verifier_checks_the_issuer(girder, user, make_mcp_token):
     origin, mcpUrl = girder
     token = make_mcp_token(user, scope=SCOPES, resource=mcpUrl)
-    impostor = IntrospectionVerifier(origin.replace('127.0.0.1', 'localhost'))
+    impostor = IntrospectionVerifier('https://other.example.org', f'{origin}/api/v1')
     assert asyncio.run(impostor.verify_token(token['_id'])) is None
+
+
+def test_api_reached_apart_from_the_issuer(girder, user, make_mcp_token):
+    """In a cluster the issuer is the public origin, while the API is reached in-cluster."""
+    origin, mcpUrl = girder
+    Setting().set(PluginSettings.ISSUER, 'https://girder.example.org')
+    token = make_mcp_token(user, scope=SCOPES, resource=mcpUrl)
+    mcp = GirderMCPServer(
+        'Test',
+        girder_url='https://girder.example.org',
+        resource_url=mcpUrl,
+        scopes=SCOPES,
+        api_url=f'{origin}/api/v1',
+    )
+    assert asyncio.run(mcp._token_verifier.verify_token(token['_id'])).resource == mcpUrl
 
 
 def test_tool_call_acts_as_the_user(mcp_server, user, make_mcp_token):
