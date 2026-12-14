@@ -528,8 +528,12 @@ class Registration(ClientRegistrationEndpoint):
     def get_server_metadata(self):
         return build_metadata(get_issuer())
 
-    def generate_client_secret(self, request):
-        return None  # public clients only (D6)
+    def generate_client_info(self, request):
+        # Public clients only (D6): no secret at all. A "client_secret": null fails the TypeScript
+        # SDK's schema (the MCP Inspector), and RFC 7591 needs the expiry only with a secret.
+        info = super().generate_client_info(request)
+        del info['client_secret'], info['client_secret_expires_at']
+        return info
 
     def save_client(self, client_info, client_metadata, request):
         uris = client_metadata.get('redirect_uris')
