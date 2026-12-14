@@ -1,0 +1,219 @@
+# girder-mcp-auth — plan
+
+> Make any Girder 5 deployment an **OAuth 2.1 authorization server for MCP clients**, and give each
+> project's MCP server a small library that turns it into a correctly-behaving **resource server**
+> against that Girder. One implementation, shared by every project built on the Girder + MongoDB +
+> Redis core (SIVACOR first); a project adopting it writes only its MCP tools and opts its endpoints
+> into scopes. This repo holds two things: the Girder plugin (`girder_mcp_auth`) and the resource-
+> server library (`girder_mcp_auth.resource`, importable without Girder). "Done" means a claude.ai
+> custom connector, Claude Code and the MCP Inspector can each discover, register, log a user in
+> through the deployment's existing OAuth providers, call a scoped tool, refresh, and be revoked —
+> on `deploy-dev` of the first adopting project.
+>
+> **Nothing here is SIVACOR-specific, and nothing must become so.** SIVACOR's adoption is planned
+> separately in `sivacor/development_notes/12_mcp_server_plan.md`. If a requirement only makes
+> sense for one project, it belongs in that project.
+>
+> **Reading the timestamps.** Token and grant documents are stored in UTC, as all Girder documents
+> are. Consent-page times shown to a user are rendered in the deployment's configured timezone.
+
+## RESUME HERE
+
+- **State right now:** plan only (2026-12-08). Repo initialised, nothing committed, nothing built.
+  The Girder-side half of P0 is answered (P0.2, P0.3, P0.4, P0.6 below); what remains is external.
+- **Next action:** P0.1 — the MCP authorization spec revision and real client behaviour
+  (registration method, redirect URIs). Then P0.5 (authlib).
+- **Blocked on:** nothing.
+- **Minimum Girder version: 5.0.25** — the first release with the OAuth plugin's
+  `ALLOWED_REDIRECTS` (D8 depends on it).
+- **Do not:**
+  - issue a token carrying `core.user_auth` to an MCP client, ever (D3);
+  - put any adopting project's scopes or endpoints in this repo;
+  - accept `Authorization: Bearer` on Girder's own API as a shortcut — Girder reads tokens only
+    from `?token=` / `Girder-Token` / opt-in cookie (`girder/api/rest.py:152-176`), and the resource
+    library translates (D9);
+  - carry anything in the query string of a URL handed to the OAuth plugin as `redirect` — its
+    `_add_qparam_to_url` mangles existing query parameters (see P0.3);
+  - mint a Girder session token just to identify the user during login (D8).
+
+## Background: what Girder already provides
+
+The reason the authorization server lives *in* Girder (D1) is that most of what one needs is
+already there, in every project on this stack:
+
+| need | Girder already has |
+|---|---|
+| user identity, login | users + the stock OAuth plugin (ORCID/Globus/Google… per deployment) |
+| token storage, expiry, revocation | `Token` model: `createToken(user, days, scope)`; `days` is a float, so sub-day lifetimes work (`girder/models/token.py:26`); TTL index on `expires` |
+| scopes | `TokenScope`, extensible by plugins (`describeScope`); endpoints declare a required scope via `@access.*(scope=…)`; a token without `core.user_auth` only authenticates on endpoints that list one of its scopes (`rest.py:204-207`, `:957`) |
+| narrow scopes already honoured by core | folder/item list+get `DATA_READ`, create/update `DATA_WRITE`, ACL changes `DATA_OWN`; file upload `DATA_WRITE`, download `DATA_READ`; `GET /user/me` and `GET /user/:id` `USER_INFO_READ` |
+| a hook on OAuth login | `oauth.auth_callback.after` fires with `{provider, token, user}` after the provider identifies the user and before any Girder token is minted; `preventDefault()` makes the callback redirect to the flow's `redirect` **without** minting a token (`girder_oauth/rest.py:219-225`) |
+| redirect allowlist | `oauth.allowed_redirects` (`ALLOWED_REDIRECTS`), parsed-URL prefix match, checked at both `/oauth/provider` and the callback (`girder_oauth/rest.py:32-90`) |
+| user lifecycle | removing a user deletes every `Token` with that `userId` (`models/user.py:241`); `User().verifyLogin(user)` rejects disabled accounts and enforced policies (`models/user.py:439`) |
+| host-root routes | `info['serverRoot']` is the CherryPy tree mounted at `/`; a plugin can `tree.mount(…, '/.well-known/…')` (`girder/utility/server.py:83-109`) |
+
+What is missing is only the OAuth 2.1 *protocol* surface: metadata, client registration, the
+authorization-code + PKCE grant, refresh, revocation, introspection and a consent page.
+
+### Core behaviours adopters must know
+
+- **A narrow token on an unscoped `@access.public` endpoint is not rejected — it is treated as
+  anonymous.** `handleRoute` defaults `requiredScopes` to `USER_AUTH` (`rest.py:957`), so
+  `getCurrentUser()` returns `None` and the endpoint serves its public view. Symptom: "no data",
+  not 401/403. Adopters must give every endpoint an MCP tool calls an explicit `scope=`.
+- **An unscoped `@access.token` endpoint accepts any token but still resolves the user only for
+  `USER_AUTH`** — same mechanism, same symptom.
+- **Disabled users' tokens keep working.** `getCurrentUser` does not look at `status`; only
+  `verifyLogin` does. Access tokens are short (D5), so the plugin must enforce it at refresh (D16).
+- **`Token().load()` does not check `expires`**, and the TTL monitor deletes lazily (≈60 s). Any
+  plugin code that loads a token by value checks expiry itself.
+
+## Decisions (D numbers)
+
+Never renumber; code comments cite these as `mcp-auth D3` (this repo has no plan number).
+
+| # | decision | why, in one line | date |
+|---|---|---|---|
+| D1 | **Girder is the authorization server**, as a plugin — not a standalone proxy service. | Identity, login providers, the token store, scopes and revocation already exist in every deployment; a proxy would rebuild them and add a token store per project. | 2026-12-08 |
+| D2 | **Access tokens are ordinary Girder `Token` documents**, with an extra `mcp` sub-document: `{clientId, resource, grantId}`; the plugin adds an index on `mcp.grantId`. | Validation and revocation are Girder's own; deleting the token is revocation; no second token format to secure. The index keeps grant revocation from scanning the token collection. | 2026-12-08 |
+| D3 | **An MCP token never carries `core.user_auth`.** Scopes come only from a registry: core's narrow ones (`core.data.read`, `core.data.write`, `core.user_info.read`; `core.data.own` only if a deployment enables it) plus whatever an adopting plugin registers. | A leaked MCP token must be able to do only what the user consented to, not everything they can do. The cost lands on adopters: an endpoint that is plain `@access.user` (i.e. `USER_AUTH`) is unreachable until it opts in, and an unscoped public one silently goes anonymous. That cost is the point. | 2026-12-08 |
+| D4 | **Scope registry API**: `register_mcp_scope(id, name, description, *, implies=())`, called from an adopting plugin's `load()`. Wraps `TokenScope.describeScope` and adds the consent-page wording. | One call per scope; the consent page lists exactly what was registered. | 2026-12-08 |
+| D5 | **Short access tokens (default 1 h), rotating refresh tokens (default 30 d, sliding, absolute cap 90 d).** Refresh tokens live in the plugin's own collection, **stored hashed**, one-time use; reuse of a spent one revokes the whole grant. | OAuth 2.1 requires rotation (or sender-constraining) for public clients; reuse detection is the cheap half of that. | 2026-12-08 |
+| D6 | **Public clients only, PKCE S256 mandatory, exact redirect-URI match** — except loopback, where the port is ignored per RFC 8252: `127.0.0.1`, `[::1]` **and `localhost`** (CLI clients such as Claude Code register `localhost`; P0.1 confirms each client's form). | That is the shape every MCP client is; confidential-client machinery would be unused surface. Refusing `localhost` would break the clients we target for RFC purity. | 2026-12-08 |
+| D7 | **Consent is always shown on a new (user, client, resource, scope set)** and remembered as a *grant*; users can list and revoke grants. Revoking a grant deletes its access and refresh tokens. | The consent page is the only place a user sees what an agent can do in their name. | 2026-12-08 |
+| D8 | **Login never mints a Girder token.** Identity at `/authorize` comes from, in order: (a) an existing Girder web session — the `girderToken` cookie, holding `USER_AUTH`, user passes `verifyLogin`; (b) otherwise an OAuth provider login. For (b) `/authorize` renders a provider chooser (or goes straight to the provider if only one is enabled), building the OAuth `state` itself (`<csrfTokenId>.<redirect>`, the format of `OAuth._createStateToken`) with `redirect` = `/mcp_auth/continue/<requestId>`. The plugin binds `oauth.auth_callback.after`: when the state's redirect is a continue URL, it records `user` on the pending request and `preventDefault()`s, so the callback redirects to `/continue` with no token minted, no cookie overwritten and nothing in the URL. `/continue` also handles `?error=` (disabled / unverified / pending accounts). | No password or provider handling of our own; no token crosses the browser; the user's existing web session is neither replaced nor destroyed. The request ID goes in the path because `_add_qparam_to_url` mangles query strings. The `state` format is undocumented, so a test pins it. | 2026-12-08 |
+| D9 | **The resource library translates `Authorization: Bearer` → `Girder-Token`** when it calls Girder on the user's behalf, after validating the token via the plugin's introspection endpoint (D15: audience = this resource, scopes, expiry). | Girder does not read `Authorization` headers; patching Girder core to do so is out of scope. | 2026-12-08 |
+| D10 | **Token "passthrough" is deliberate and bounded — and audience binding only protects other MCP servers, not Girder.** The MCP spec forbids an MCP server forwarding a client's token to an upstream that was not its audience. Here Girder is both issuer and upstream. An MCP access token *is* a Girder token: the client holding it can call `/api/v1` directly with `Girder-Token`, bypassing the MCP server. Against Girder the only limit is the token's scopes (D3); the audience check (D15) stops replay at a *different* MCP resource server on the same Girder. | Written down because a reviewer reading the spec will flag it — and should find the honest version of the reasoning, not an overclaim. | 2026-12-08 |
+| D11 | **MCP servers run as separate services**, not mounted inside Girder's ASGI app. | Long-lived streamed MCP connections would compete with API workers, and a compromised tool server should not share Girder's process. | 2026-12-08 |
+| D12 | **authlib for the grant mechanics**, behind a thin adapter to Girder's request/response objects. | Hand-rolled OAuth gets PKCE/redirect validation subtly wrong; authlib's server core is framework-agnostic. (P0.5 confirms its 7591/8414/7009/7662 coverage.) | 2026-12-08 |
+| D13 | **Client registration**: Client ID Metadata Documents if P0.1 confirms current clients use them; dynamic client registration on by default but bounded — per-IP rate limit, a cap on total clients, clients with no grant garbage-collected after 24 h. A setting can disable DCR, leaving pre-registered clients and CIMD. | Open registration is what clients expect, and also an unauthenticated write endpoint. CIMD makes that endpoint optional. | 2026-12-08 |
+| D14 | **A pending authorization request is bound to the browser that started it.** `/authorize` sets an HttpOnly, Secure, SameSite=Lax cookie (path `/api/v1/mcp_auth`) holding a random nonce whose hash is stored on the request. `/continue` and the consent POST refuse a request whose nonce does not match. The consent form also carries a per-request CSRF token. | Without it: attacker starts `/authorize` with their own client, sends the login link to a victim already signed in at the provider (silent login), and POSTs consent themselves — the code goes to the attacker's redirect URI. Lax still lets the cookie ride the provider's top-level redirect back. | 2026-12-08 |
+| D15 | **Introspection is self-introspection**: `GET /mcp_auth/introspect` is `@access.token`, called by the resource server *with the token being checked* as `Girder-Token`, and returns RFC 7662-shaped `{active, scope, client_id, sub, aud, exp}` for that token only. It checks `expires` itself. | Only someone already holding the token can ask about it, so it leaks nothing and needs no per-resource-server credential store. The resource server checks `aud` against its own URL. | 2026-12-08 |
+| D16 | **User lifecycle is enforced by the plugin.** The refresh grant calls `User().verifyLogin(user)` and refuses (and revokes the grant) for a disabled or removed user. `model.user.remove` deletes the user's grants, refresh tokens and pending requests (core already deletes their `Token`s). | Core does not check `status` on token use, so without this a disabled user's refresh chain runs to the 90-day cap. | 2026-12-08 |
+
+## Endpoints the plugin adds
+
+Under Girder's API root unless noted; final paths fixed in P1.
+
+| endpoint | purpose |
+|---|---|
+| `/.well-known/oauth-authorization-server` (host root) | RFC 8414 metadata, mounted on `info['serverRoot']`. Issuer = the bare origin, so no path-inserted well-known URL is needed. Also `/.well-known/openid-configuration` if P0.1 shows clients probe it first |
+| `POST /mcp_auth/register` | RFC 7591 dynamic client registration (D13) |
+| `GET /mcp_auth/authorize` | validates the request, sets the D14 cookie, identifies the user per D8, then consent |
+| `GET /mcp_auth/continue/:requestId` | return target of the provider login (prefix on `oauth.allowed_redirects`); also receives `?error=` |
+| `GET/POST /mcp_auth/consent/:requestId` | server-rendered consent page; POST (nonce + CSRF token, D14) issues the code |
+| `POST /mcp_auth/token` | `authorization_code` (+PKCE, + `resource` per RFC 8707) and `refresh_token` grants |
+| `POST /mcp_auth/revoke` | RFC 7009 |
+| `GET /mcp_auth/introspect` | self-introspection (D15) |
+| `GET /mcp_auth/grants`, `DELETE /mcp_auth/grants/:id` | the user's connected clients; plain `@access.user` (`USER_AUTH` — the web UI, never an MCP token) |
+
+Collections: `mcp_auth_client`, `mcp_auth_request` (pending authorization, TTL-indexed, minutes;
+holds the browser-nonce hash and, after login, `userId`), `mcp_auth_code` (TTL-indexed, ≤ 60 s,
+one-time), `mcp_auth_grant`, `mcp_auth_refresh` (hashed).
+Settings: enabled, access/refresh lifetimes, DCR on/off and caps, registered resource servers
+(URL + display name — no credential, D15).
+
+Deployment requirement: `oauth.allowed_redirects` must contain `https://<host>/api/v1/mcp_auth/continue`.
+The plugin checks this at load and logs an error if it is missing (an empty allowlist "works" but
+leaves every other OAuth redirect on the deployment open).
+
+## What the resource library provides
+
+`girder_mcp_auth.resource` — depends on `mcp` and `httpx`, **not** on Girder:
+
+- `/.well-known/oauth-protected-resource` (RFC 9728) pointing at the Girder issuer.
+- `401` with the correct `WWW-Authenticate: Bearer resource_metadata=…` header on a missing or bad
+  token; `403 insufficient_scope` with the required `scope` for step-up.
+- A FastMCP `TokenVerifier` backed by self-introspection (D15), with a short positive cache
+  (≤ 60 s, keyed by token hash) so every tool call is not a Girder round-trip. A revoked token
+  therefore lives at most that long — an explicit, documented trade.
+- A per-request authenticated Girder client (`girder_client.GirderClient` with the token set as
+  `Girder-Token`), and a `require_scope("…")` helper for tools.
+- Adopter docs that state the core behaviours above — above all, that an unscoped public endpoint
+  answers a narrow token anonymously.
+- An example server under `examples/` that does nothing project-specific (`whoami`, list my folders).
+
+## Phases
+
+| # | phase | status | evidence it is done |
+|---|---|---|---|
+| P0 | **Verify the assumptions** (list below) | in progress — P0.2/3/4/6 answered | each item answered here with source/measurement |
+| P1 | Plugin skeleton: collections + indexes, settings, scope registry (D4), metadata endpoint at host root, self-introspection (D15), allowlist check at load | not started | unit tests; metadata validates against RFC 8414 field list |
+| P2 | Flows: registration, authorize → login (D8: session cookie, provider chooser, `auth_callback.after` hook) → consent with browser binding (D14), token (code + PKCE, refresh rotation + reuse detection, `verifyLogin` on refresh), revocation, user-removal cleanup (D16) | not started | pytest-girder tests drive the full flow with a fake OAuth provider, including: the D14 attack fails; no `Token` is minted during login; existing web session survives; `state` format test; disabled user cannot refresh |
+| P3 | Resource library + example server | not started | example server passes the MCP Inspector's auth flow end-to-end |
+| P4 | Real-client matrix on a `deploy-dev`: claude.ai custom connector, Claude Code, MCP Inspector (+ any other client a project names) | not started | a table here: client × {discover, register, login, call, refresh, step-up, revoke} |
+| P5 | Grants UI (Girder web-client plugin page, following the "`girder` global, no runtime import of `@girder/core`" rule) + admin settings page | not started | a user can see and revoke a client; a revoked client's next call is 401 within the cache window |
+| P6 | Hardening: rate limits, DCR caps + GC (D13), audit log of grant/revoke/refresh-reuse events, threat-model review against the MCP spec's security-best-practices page | not started | review notes here |
+| P7 | Release: versioned package, adopter guide (README), first adopter (SIVACOR) on `deploy-dev` | not started | SIVACOR's 12-P4 passes |
+
+### P0 — what must be verified before building
+
+1. **Spec revision and client behaviour — open.** Working assumption (to confirm against the
+   current spec text): the 2025-11-25 revision requires RFC 9728 protected-resource metadata and
+   RFC 8707 `resource` on authorize/token requests, makes Client ID Metadata Documents the
+   preferred registration with DCR as a fallback, has clients try OAuth and OpenID discovery
+   well-known paths, and supports step-up via `insufficient_scope`. **A newer revision exists —
+   2026-07-28** (cited by `maniaclab/af-mcp-platform`'s docs, 2026-12-14); target it rather than
+   2025-11-25, and re-check the assumptions above against its text. Per client (claude.ai connector, Claude Code, MCP Inspector): registration method,
+   exact redirect URIs (claude.ai's hosted callback; Claude Code's `http://localhost:<port>/…`),
+   which well-known paths it probes, and whether it re-prompts on `insufficient_scope`.
+2. **Root-path routing — answered.** When Girder owns the host root (no `GIRDER_URL_ROOT` prefix),
+   the plugin mounts `/.well-known/…` on `info['serverRoot']` itself (`server.py:83-109`). A
+   deployment that puts Girder under a prefix needs a proxy rule; the README gives a Traefik
+   example. No ASGI changes.
+3. **OAuth plugin redirect handling — answered.** `ALLOWED_REDIRECTS` is in stock Girder since
+   5.0.25 (commit `9c64073ce`), so every adopter has it; there is no fork dependency.
+   `_add_qparam_to_url` does **not** behave on a URL with a query string: `parse_qs` +
+   `urlencode` without `doseq=True` turns `?request=abc` into `?request=%5B%27abc%27%5D` (measured
+   2026-12-08). Hence the request ID in the path (D8). Worth a one-line upstream fix, but the
+   plan does not depend on it. `GET /oauth/provider` returns JSON, not a redirect — hence the
+   plugin's own provider chooser (D8).
+4. **Scopes on endpoints adopters will need — answered for core and jobs.** Folder/item/file and
+   `/user/me` are narrow-scoped (table above). `girder_jobs`: `GET /job`, `GET /job/:id` and the
+   `typeandstatus` routes accept `REST_LIST_JOB_TOKEN_SCOPE`; `PUT /job/:id/cancel` and
+   `DELETE /job/:id` are plain `@access.user` (`USER_AUTH` only). An adopter that wants cancel as
+   a tool needs it scoped upstream or wrapped by its own endpoint.
+5. **authlib coverage — open.** Server-side 7591/8414/7009/7662/8707 support, and how cleanly
+   its `AuthorizationServer` adapts to CherryPy's `cherrypy.request`/`response` under the ASGI
+   bridge.
+6. **Introspection vs `GET /token/current` — answered.** Introspection is needed for the audience
+   (`mcp.resource`); self-introspection (D15) gives it without a credential store.
+
+## Open items
+
+1. **Multiple MCP resource servers on one Girder.** The design supports it (audience per token,
+   D10/D15), but consent wording and grant listing must show which server a grant is for.
+   Decide in P2.
+2. **Step-up / scope expansion.** A client asking later for a scope it was not granted gets a new
+   consent screen; confirm clients handle `insufficient_scope` that way (P0.1, P4).
+3. **Password-only accounts.** D8(a) covers a user already logged in to the Girder web UI; a
+   password user with no session has no path from the provider chooser. Options: a "log in to
+   Girder first" link back to `/authorize`, or a minimal password form on the chooser page calling
+   `User().authenticate`. Decide in P2; most adopters are OAuth-only.
+4. **`state` format coupling.** D8 builds and parses the OAuth plugin's private
+   `<csrfTokenId>.<redirect>` format. Pinned by a test; an upstream public helper
+   (`createOAuthState(redirect)`) would remove the coupling.
+
+## What shipped
+
+Nothing yet.
+
+## What was verified, and how
+
+All read or measured against `girder/girder` master (≥ v5.0.26) on 2026-12-08.
+
+| claim | evidence |
+|---|---|
+| Girder accepts tokens only via `?token=`, `Girder-Token` header, or (opt-in) cookie | `girder/api/rest.py:152-176` |
+| A token lacking `USER_AUTH` authenticates only where the endpoint lists its scope; unscoped endpoints default to `USER_AUTH` and see no user | `rest.py:198-210`, `:713-737`, `:957` |
+| `createToken` accepts fractional `days` | `girder/models/token.py:26-58` |
+| `Token().load` does not check expiry; TTL index on `expires` | `token.py:16-18`; `rest.py:173-176` vs `:198` |
+| Core folder/item/file/user-me endpoints accept narrow scopes | `@access` lines in `girder/api/v1/{folder,item,file,user}.py` |
+| `girder_jobs` cancel/delete are `USER_AUTH`-only; list/get accept `REST_LIST_JOB_TOKEN_SCOPE` | `plugins/jobs/girder_jobs/job_rest.py:28,107,169,195` |
+| `ALLOWED_REDIRECTS` is stock Girder from v5.0.25 | `git tag --contains 9c64073ce` |
+| `GET /oauth/provider` returns JSON; callback mints a `USER_AUTH` token, sets it as the `girderToken` cookie, appends `?girderToken=` | `girder_oauth/rest.py:136-170`, `:227-237` |
+| `oauth.auth_callback.after` carries `user`; `preventDefault()` redirects without minting a token | `girder_oauth/rest.py:219-225` |
+| `_add_qparam_to_url` mangles existing query parameters | ran it on `…/continue?request=abc&x=1` → `request=%5B%27abc%27%5D&x=%5B%271%27%5D&girderToken=TOK` |
+| `info['serverRoot']` is the CherryPy tree at `/` | `girder/utility/server.py:83-109` |
+| Disabled status is checked only by `verifyLogin`, not per request | `models/user.py:439-445`; `rest.py:181-210` |
+| Removing a user deletes their `Token`s | `models/user.py:238-241` |
