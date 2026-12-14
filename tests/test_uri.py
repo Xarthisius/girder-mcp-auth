@@ -11,6 +11,8 @@ from girder_mcp_auth.uri import canonical_origin, canonical_resource, is_secure_
         ('HTTPS://MCP.Example.org/mcp', 'https://mcp.example.org/mcp'),
         ('https://mcp.example.org', 'https://mcp.example.org'),
         ('https://mcp.example.org:8443/', 'https://mcp.example.org:8443'),
+        ('https://mcp.example.org:443/mcp', 'https://mcp.example.org/mcp'),
+        ('http://[::1]:80/mcp', 'http://[::1]/mcp'),
         ('https://mcp.example.org/Server/MCP', 'https://mcp.example.org/Server/MCP'),
     ],
 )

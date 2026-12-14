@@ -8,7 +8,8 @@ LOOPBACK_HOSTS = frozenset({'localhost', '127.0.0.1', '::1'})
 def canonical_resource(url):
     """Return the RFC 8707 canonical form of an MCP server URL (mcp-auth D18).
 
-    Lowercase scheme and host, no trailing slash, no query or fragment. Raises ``ValueError``
+    The canonical origin (lowercase scheme and host, no default port) and the path without a
+    trailing slash; no query or fragment. Raises ``ValueError``
     for anything that cannot be a resource identifier.
     """
     parts = urlsplit(url.strip())
@@ -18,8 +19,7 @@ def canonical_resource(url):
         raise ValueError(f'A resource URL has no query or fragment: {url!r}')
     if parts.username or parts.password:
         raise ValueError(f'A resource URL has no credentials: {url!r}')
-    netloc = parts.netloc.lower()
-    return f'{parts.scheme.lower()}://{netloc}{parts.path.rstrip("/")}'
+    return canonical_origin(url) + parts.path.rstrip('/')
 
 
 DEFAULT_PORTS = {'http': 80, 'https': 443}

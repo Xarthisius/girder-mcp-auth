@@ -198,7 +198,8 @@ def get_issuer():
     """
     issuer = Setting().get(PluginSettings.ISSUER)
     if issuer:
-        return issuer
+        # Canonical again: a value saved by an older validator may keep a default port.
+        return canonical_origin(issuer)
     serverRoot = Setting().get(SettingKey.SERVER_ROOT)
     if serverRoot:
         try:

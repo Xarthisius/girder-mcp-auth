@@ -182,7 +182,9 @@ def query_client(client_id):
 
 
 def resource_servers():
-    return {s['url']: s['name'] for s in Setting().get(PluginSettings.RESOURCE_SERVERS)}
+    # Canonical again: a URL saved by an older validator may keep a default port.
+    servers = Setting().get(PluginSettings.RESOURCE_SERVERS)
+    return {canonical_resource(s['url']): s['name'] for s in servers}
 
 
 def check_resource(request, redirect_uri=None):
