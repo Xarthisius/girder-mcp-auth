@@ -231,8 +231,23 @@ def test_code_is_single_use_and_bound(server, user, provider):
 
     browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
     redirect = browser.login_and_consent(user['login'])
-    browser.verifier = 'x' * 50
+    browser.verifier, verifier = 'x' * 50, browser.verifier
     assert exchange(server, browser, redirect).json['error'] == 'invalid_grant'
+    # A wrong PKCE verifier spends the code too.
+    browser.verifier = verifier
+    assert exchange(server, browser, redirect).json['error'] == 'invalid_grant'
+
+
+def test_code_issued_before_disconnect_is_refused(server, user, provider):
+    browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
+    redirect = browser.login_and_consent(user['login'])
+    grant = McpGrant().findOne()
+    server.request(f'/mcp_auth/grants/{grant["_id"]}', method='DELETE', user=user)
+
+    assert exchange(server, browser, redirect).json['error'] == 'invalid_grant'
+    # Nothing outlives the grant: no chain the user can no longer see.
+    assert McpRefreshToken().find().count() == 0
+    assert Token().find({'mcp.grantId': grant['_id']}).count() == 0
 
 
 def issue_tokens(server, user):
@@ -244,6 +259,23 @@ def refresh(server, token, client=CLI_CLIENT):
     return token_request(server, grant_type='refresh_token', refresh_token=token, client_id=client)
 
 
+def during_refresh(monkeypatch, action):
+    """Run ``action`` once inside the next refresh, after its token is checked and before the
+    new tokens are saved: a deterministic stand-in for a concurrent request."""
+    from girder_mcp_auth import server as oauth
+
+    authenticate_user = oauth.RefreshTokenGrant.authenticate_user
+    results = []
+
+    def interleaved(self, refresh_token):
+        if not results:
+            results.append(action())
+        return authenticate_user(self, refresh_token)
+
+    monkeypatch.setattr(oauth.RefreshTokenGrant, 'authenticate_user', interleaved)
+    return results
+
+
 def test_refresh_rotates_and_reuse_revokes_the_grant(server, user, provider):
     tokens = issue_tokens(server, user)
     second = refresh(server, tokens['refresh_token'])
@@ -253,11 +285,48 @@ def test_refresh_rotates_and_reuse_revokes_the_grant(server, user, provider):
 
     reuse = refresh(server, tokens['refresh_token'])
     assert reuse.json['error'] == 'invalid_grant'
-    # Every token of the grant is gone, including the newest pair (D5).
+    # The whole grant is gone, including the newest pair (D5).
     assert refresh(server, second.json['refresh_token']).json['error'] == 'invalid_grant'
     assert Token().findOne({'_id': second.json['access_token']}) is None
-    # The consent itself is kept.
-    assert McpGrant().find().count() == 1
+    assert McpGrant().find().count() == 0
+
+
+def test_racing_refreshes_cannot_both_succeed(server, user, provider, monkeypatch):
+    """D5: a stolen refresh token used at the same moment as the client's must not fork."""
+    from girder_mcp_auth import server as oauth
+
+    tokens = issue_tokens(server, user)
+    form = {
+        'grant_type': 'refresh_token',
+        'refresh_token': tokens['refresh_token'],
+        'client_id': CLI_CLIENT,
+    }
+    racing = during_refresh(
+        monkeypatch,
+        lambda: oauth.build_server().create_token_response(
+            oauth.GirderOAuth2Request('POST', f'{API}/token', form=form)
+        ),
+    )
+    first = token_request(server, **form)
+
+    # The racer sees a spent token and revokes the grant; the first then finds it gone.
+    assert racing[0].body['error'] == 'invalid_grant'
+    assert first.json['error'] == 'invalid_grant'
+    assert McpGrant().find().count() == 0
+    assert McpRefreshToken().find().count() == 0
+    assert Token().find({'mcp': {'$exists': True}}).count() == 0
+
+
+def test_refresh_racing_a_disconnect_leaves_nothing(server, user, provider, monkeypatch):
+    from girder_mcp_auth.server import revoke_grant
+
+    tokens = issue_tokens(server, user)
+    grantId = McpGrant().findOne()['_id']
+    during_refresh(monkeypatch, lambda: revoke_grant(grantId))
+
+    assert refresh(server, tokens['refresh_token']).json['error'] == 'invalid_grant'
+    assert McpRefreshToken().find().count() == 0
+    assert Token().find({'mcp.grantId': grantId}).count() == 0
 
 
 def test_refresh_is_bound_to_its_client(server, user, provider):

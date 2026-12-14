@@ -19,10 +19,12 @@
 
 ## RESUME HERE
 
-- **State right now:** P2 done (2026-12-14), uncommitted: the whole authorization server works
-  in tests (119 pass) — CIMD/DCR clients, provider or session login, consent, code + PKCE, refresh
+- **State right now:** P2 done (2026-12-14): the whole authorization server works
+  in tests (122 pass) — CIMD/DCR clients, provider or session login, consent, code + PKCE, refresh
   rotation with reuse detection, revocation, grant management, user-removal cleanup. Not yet
-  exercised by a real MCP client (P4) and no resource library (P3).
+  exercised by a real MCP client (P4) and no resource library (P3). A security review of P1–P2
+  (2026-12-14) fixed three token-lifecycle races; what it left for later is under
+  [Security review](#security-review-2026-12-14).
 - **Next action:** P3 — the resource library and an example server.
 - **Conventions:** `CLAUDE.md` — ease of understanding first, use libraries, less code.
 - **Blocked on:** nothing.
@@ -131,7 +133,10 @@ server can install the resource library alone. Entry point: `girder_mcp_auth.plu
 Smaller P2 choices: a missing `scope` is `invalid_scope` (the resource library always sends one);
 a client with no `grant_types` may still refresh; CIMD documents are cached for a fixed hour, with
 a day of grace if a refetch fails (not per `Cache-Control` — simpler, and enough); RFC 7009
-revocation of either token ends every token of that grant but keeps the consent; DCR rate limits
+revocation of either token ends every token of that grant but keeps the consent, while refresh
+reuse (D5) deletes the grant itself — consent included, so a racing request cannot survive it;
+codes and refresh tokens are spent atomically on first presentation (even a failed one), and
+`save_token` re-checks the grant after saving, so nothing outlives a revoked grant; DCR rate limits
 and garbage collection remain P6.
 Scopes: `core.data.write` implies `core.data.read`, `core.data.own` implies `core.data.write`
 (Girder checks scopes literally, so `expand_scopes` writes implied ones onto the token).
@@ -163,7 +168,7 @@ leaves every other OAuth redirect on the deployment open).
 
 | # | phase | status | evidence it is done |
 |---|---|---|---|
-| P0 | **Verify the assumptions** (list below) | in progress — P0.2/3/4/6 answered | each item answered here with source/measurement |
+| P0 | **Verify the assumptions** (list below) | **done** 2026-12-14 | each item answered here with source/measurement |
 | P1 | Plugin skeleton: collections + indexes, settings, scope registry (D4), metadata endpoint at host root, self-introspection (D15), allowlist check at load | **done** 2026-12-14 | 66 tests, 97% line coverage; metadata passes authlib's RFC 8414 + 9207 validators (`tests/test_metadata.py`), and both it and introspection answer through Girder's real ASGI app (`asgiBoundServer`) |
 | P2 | Flows: registration, authorize → login (D8: session cookie, provider chooser, `auth_callback.after` hook) → consent with browser binding (D14), token (code + PKCE, refresh rotation + reuse detection, `verifyLogin` on refresh), revocation, user-removal cleanup (D16); CIMD fetch (D13), `iss` (D17), `resource` binding (D18) | **done** 2026-12-14 (`tests/test_flow.py`, `test_registration.py`, `test_cimd.py`; 119 tests, 94% lines) | pytest-girder tests drive the full flow with a fake OAuth provider, including: the D14 attack fails; no `Token` is minted during login; existing web session survives; `state` format test; disabled user cannot refresh |
 | P3 | Resource library + example server | not started | example server passes the MCP Inspector's auth flow end-to-end |
@@ -239,7 +244,7 @@ leaves every other OAuth redirect on the deployment open).
    | 8707 `resource` | **none** | a check in `validate_authorization_request` / `validate_token_request`, an `InvalidTargetError` class, and passing `redirect_uri`+`state` to it — an error raised in our own validation code is otherwise a 400 page, not a redirect |
    | CIMD | **none** | fetch in `query_client` (also called at `/token` and `/revoke`, so cache it) |
    | loopback redirect match | via `ClientMixin.check_redirect_uri` | the RFC 8252 matcher (D6) |
-   | 7662 introspection | `IntrospectionEndpoint`, but it requires client authentication | not used: D15 is our own `@access.token` endpoint |
+   | 7662 introspection | `IntrospectionEndpoint`, but it requires client authentication | not used: D15 is our own self-introspection endpoint (`@access.public`) |
 
    **Girder adapter.** Like authlib's Flask one: an `OAuth2Request` subclass whose `args` are the
    query string, `form` is `cherrypy.request.body.params`, and `payload` merges them (the
@@ -269,6 +274,24 @@ leaves every other OAuth redirect on the deployment open).
 4. **`state` format coupling.** D8 builds and parses the OAuth plugin's private
    `<csrfTokenId>.<redirect>` format. Pinned by a test; an upstream public helper
    (`createOAuthState(redirect)`) would remove the coupling.
+
+## Security review (2026-12-14)
+
+A review of P1–P2 found three token-lifecycle flaws, fixed the same day with regression tests in
+`tests/test_flow.py`: a code or refresh token that outlived its grant started a chain the user
+could not see or revoke; two racing refreshes could both succeed, forking the chain past reuse
+detection (D5); a failed PKCE exchange did not spend the code. Left for later:
+
+| # | item | fix | when |
+|---|---|---|---|
+| R4 | The consent and chooser pages lead with `client_name`, which the client chooses: any DCR registration or CIMD document on an attacker's domain can call itself "Claude". | Show the CIMD `client_id` host prominently next to the name; label DCR clients as unverified. | before P4 |
+| R5 | The D14 nonce cookie gets `Secure` only when CherryPy sees `https`; behind a TLS-terminating proxy it most likely does not (unconfirmed). | Decide from the issuer's scheme. | before P4 |
+| R6 | Unauthenticated work with no bound: a URL `client_id` on `/authorize`, `/token` or `/revoke` triggers a CIMD fetch (failures uncached); `TIMEOUT` is per socket operation, so a trickling server holds a worker for hours; every fetched URL leaves a permanent `McpClient`; every `/authorize` leaves a request, a cookie and a 6 h Girder `Token`. | A total fetch deadline and negative caching (before P4); caps/GC on the CIMD cache, per-IP limits (P6). | P4 / P6 |
+| R7 | `mcp_auth.dcr_rate_limit` can be set but is not enforced, so an admin may believe they are protected. | Enforce it in P6, or drop the setting until then. | P6 |
+| R8 | D19 says warn when *every* redirect URI is loopback; the code warns (and, per D7, always asks) when the *requested* one is. Stricter, but the decision text and the unused `Client.loopback_only` / `Client.is_cimd` disagree with it. | Revise D19; delete the unused properties. | next touch |
+| R9 | Disabling the plugin revokes nothing: live MCP tokens keep working against `/api/v1` directly (D10) until they expire (≤ access-token lifetime). | Say so in the adopter/admin docs. | P7 |
+| R10 | A repeated form field (`token=a&token=b`) reaches `hash_secret` as a list: a 500, not a 400. Not exploitable. | Reject non-string values in the request adapter. | P6 |
+| R11 | Refresh reuse now also catches a benign double refresh by a buggy client, which then must re-consent. Inherent to D5. | Watch for it in P4; no change planned. | P4 |
 
 ## What shipped
 

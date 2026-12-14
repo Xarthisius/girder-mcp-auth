@@ -276,13 +276,15 @@ class AuthorizationCodeGrant(grants.AuthorizationCodeGrant):
         )
 
     def query_authorization_code(self, code, client):
-        doc = McpAuthCode().findOne({'codeHash': hash_secret(code)})
+        # Taken, not read: the first use spends a code, even a failed one (a wrong PKCE verifier
+        # included) and even when two requests race (RFC 6749 §4.1.2).
+        doc = McpAuthCode().collection.find_one_and_delete({'codeHash': hash_secret(code)})
         if doc and doc['clientId'] == client.get_client_id() and doc['expires'] > utcnow():
             return AuthorizationCode(doc)
         return None
 
     def delete_authorization_code(self, authorization_code):
-        McpAuthCode().removeWithQuery({'_id': authorization_code['_id']})
+        pass  # already taken by query_authorization_code
 
     def authenticate_user(self, authorization_code):
         return User().load(authorization_code['userId'], force=True)
@@ -291,8 +293,6 @@ class AuthorizationCodeGrant(grants.AuthorizationCodeGrant):
         super().validate_token_request()
         request = self.request
         code = request.authorization_code
-        # One-time even when the exchange below fails (RFC 6749 §4.1.2).
-        self.delete_authorization_code(code)
         if 'resource' in request.payload.data and check_resource(request) != code['resource']:
             raise InvalidTargetError('resource does not match the authorization request.')
         request.mcp_resource = code['resource']
@@ -322,12 +322,17 @@ class RefreshTokenGrant(grants.RefreshTokenGrant):
     INCLUDE_NEW_REFRESH_TOKEN = True
 
     def authenticate_refresh_token(self, refresh_token):
-        doc = McpRefreshToken().findOne({'tokenHash': hash_secret(refresh_token)})
-        if doc is None or doc['expires'] <= utcnow():
-            return None
-        if doc['spent']:
-            # A spent token presented again: one of the two holders is not the client (D5).
-            revoke_grant_tokens(doc['grantId'])
+        live = {'tokenHash': hash_secret(refresh_token), 'expires': {'$gt': utcnow()}}
+        # Spent atomically on first use, so two racing refreshes cannot both succeed and fork
+        # the chain past reuse detection (D5).
+        doc = McpRefreshToken().collection.find_one_and_update(
+            {**live, 'spent': False}, {'$set': {'spent': True}}
+        )
+        if doc is None:
+            spent = McpRefreshToken().findOne(live)
+            if spent:
+                # A spent token presented again: one of the two holders is not the client (D5).
+                revoke_grant(spent['grantId'])
             return None
         request = self.request
         if 'resource' in request.payload.data and check_resource(request) != doc['resource']:
@@ -350,7 +355,7 @@ class RefreshTokenGrant(grants.RefreshTokenGrant):
         return user
 
     def revoke_old_credential(self, refresh_token):
-        McpRefreshToken().update({'_id': refresh_token['_id']}, {'$set': {'spent': True}})
+        pass  # already spent by authenticate_refresh_token
 
 
 # --- grant and token lifecycle -------------------------------------------------------------------
@@ -363,9 +368,13 @@ def revoke_grant_tokens(grantId):
 
 
 def revoke_grant(grantId):
-    """Delete a grant: its consent and every token issued under it (D7)."""
-    revoke_grant_tokens(grantId)
+    """Delete a grant: its consent and every token issued under it (D7).
+
+    The grant goes first, so a token request racing this either finds it gone (``save_token``)
+    or has its tokens swept here.
+    """
     McpGrant().removeWithQuery({'_id': grantId})
+    revoke_grant_tokens(grantId)
 
 
 def record_grant(user, client, resource, scopes):
@@ -440,7 +449,12 @@ class Server(AuthorizationServer):
                     'spent': False,
                 }
             )
-        McpGrant().update({'_id': request.mcp_grant_id}, {'$set': {'lastUsed': now}})
+        # Checked after saving: a code or refresh token that outlived its grant must not start
+        # a chain the user can no longer see or revoke.
+        result = McpGrant().update({'_id': request.mcp_grant_id}, {'$set': {'lastUsed': now}})
+        if not result.matched_count:
+            revoke_grant_tokens(request.mcp_grant_id)
+            raise InvalidGrantError('The grant has been revoked.')
 
     def create_oauth2_request(self, request):
         if isinstance(request, OAuth2Request):
