@@ -98,8 +98,9 @@ def finish_request(doc):
 
 
 def set_user(doc, user):
-    McpAuthRequest().update({'_id': doc['_id']}, {'$set': {'userId': user['_id']}})
-    doc['userId'] = user['_id']
+    """Record who is signing in; ``None`` forgets them, to sign in as someone else."""
+    doc['userId'] = user['_id'] if user else None
+    McpAuthRequest().update({'_id': doc['_id']}, {'$set': {'userId': doc['userId']}})
 
 
 def session_user():

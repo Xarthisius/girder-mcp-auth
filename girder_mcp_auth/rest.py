@@ -107,9 +107,21 @@ def _request_user(doc):
         User().verifyLogin(user)
     except AccessException:
         raise PageError('Sign-in failed', 'This account cannot sign in.', 403) from None
-    if admin_refused(user):
-        _deny(doc, 'Administrators cannot connect MCP clients on this site. Use a regular account.')
     return user
+
+
+def _sign_in(doc, client):
+    """Send the browser to sign in: straight to the provider if there is one, else a chooser."""
+    links = flow.provider_links(doc['_id'])
+    if len(links) == 1:
+        raise cherrypy.HTTPRedirect(links[0][1], 302)
+    return pages.render(
+        'chooser.html',
+        'Sign in',
+        client=client,
+        providers=links,
+        session_url=flow.continue_url(doc['_id']),
+    )
 
 
 class McpAuth(Resource):
@@ -145,16 +157,7 @@ class McpAuth(Resource):
         if user:
             flow.set_user(doc, user)
             raise cherrypy.HTTPRedirect(flow.consent_url(doc['_id']), 302)
-        links = flow.provider_links(doc['_id'])
-        if len(links) == 1:
-            raise cherrypy.HTTPRedirect(links[0][1], 302)
-        return pages.render(
-            'chooser.html',
-            'Sign in',
-            client=grant.client,
-            providers=links,
-            session_url=flow.continue_url(doc['_id']),
-        )
+        return _sign_in(doc, grant.client)
 
     @access.public
     @describeRoute(
@@ -188,6 +191,16 @@ class McpAuth(Resource):
         user = _request_user(doc)
         grant = _validated_grant(doc['query'], user)
         client = grant.client
+        if admin_refused(user):
+            # A page here, not an error to the client: it names the account, which a client the
+            # user has not approved must not learn (D20).
+            return pages.render(
+                'refused.html',
+                'Use another account',
+                user=user,
+                csrf=doc['csrf'],
+                action=flow.consent_url(requestId),
+            )
         redirectHost = urlsplit(doc['redirectUri']).hostname
         loopback = redirectHost in LOOPBACK_HOSTS
 
@@ -219,15 +232,22 @@ class McpAuth(Resource):
         Description('Record the consent decision (browser form post).')
         .param('requestId', 'The pending request.', paramType='path')
         .param('csrf', 'The form token.', paramType='formData')
-        .param('decision', '"allow" or "deny".', paramType='formData')
+        .param('decision', '"allow", "deny" or "switch" (another account).', paramType='formData')
     )
     @flow_endpoint
     def consentDecision(self, requestId, params):
         doc = flow.load_request(requestId)
         if not hmac.compare_digest(str(params.get('csrf', '')), doc['csrf']):
             raise PageError('Cannot continue', 'The form has expired. Start again.', 403)
+        decision = params.get('decision')
+        if decision == 'switch':
+            # Forget the account the browser's session or provider chose, and sign in afresh.
+            flow.set_user(doc, None)
+            return _sign_in(doc, _validated_grant(doc['query']).client)
         user = _request_user(doc)
-        if params.get('decision') != 'allow':
+        if admin_refused(user):
+            _deny(doc, 'Administrators cannot connect MCP clients on this site.')
+        if decision != 'allow':
             _deny(doc)
         return self._approve(doc, user, _validated_grant(doc['query'], user))
 

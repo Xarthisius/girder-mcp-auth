@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block body %}
+  <p>
+    You are signed in to this site as <strong>{{ user.login }}</strong>, an administrator.
+    Administrators cannot connect MCP clients here: an administrator's access reaches everyone's
+    data, not only their own.
+  </p>
+  <form method="post" action="{{ action }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="actions">
+      <button class="primary" type="submit" name="decision" value="switch">Use another account</button>
+      <button type="submit" name="decision" value="deny">Cancel</button>
+    </div>
+  </form>
+{% endblock %}

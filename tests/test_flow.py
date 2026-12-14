@@ -384,9 +384,14 @@ def test_disabled_user_cannot_refresh(server, user, provider):
 def test_admins_are_refused_unless_allowed(server, admin, provider):
     """D20: an admin's token reaches every folder on the site, whatever its scopes."""
     browser = Browser(server, {'girderToken': Token().createToken(admin)['_id']})
-    params = query(browser.follow(browser.authorize()))
+    page = browser.follow(browser.authorize())
+    assert page.status_int == 200
+    assert f'signed in to this site as <strong>{admin["login"]}</strong>' in body(page)
+    params = query(browser.consent(page, decision='deny'))
     assert params['error'] == 'access_denied'
     assert 'Administrators' in params['error_description']
+    # The client learns the refusal, not whose account it was: it was never approved.
+    assert admin['login'] not in params['error_description']
     assert McpGrant().find().count() == 0
 
     Setting().set(PluginSettings.ALLOW_ADMINS, True)
@@ -399,6 +404,24 @@ def test_admins_are_refused_unless_allowed(server, admin, provider):
     assert server.request('/mcp_auth/introspect', token=access).json == {'active': False}
     assert refresh(server, tokens['refresh_token']).json['error'] == 'invalid_grant'
     assert McpGrant().find().count() == 0
+
+
+def test_another_account(server, user, admin, provider):
+    """The browser's session picked an account; the user signs in as someone else instead."""
+    browser = Browser(server, {'girderToken': Token().createToken(admin)['_id']})
+    refused = browser.follow(browser.authorize())  # the admin page offers it (D20)
+    resp = browser.consent(refused, decision='switch')
+    assert resp.headers['Location'].startswith(
+        'https://idp.example/'
+    )  # one provider: straight there
+    page = browser.follow(
+        browser.follow(browser.provider_callback(resp.headers['Location'], user['login']))
+    )
+    assert f'act as <strong>{user["login"]}</strong>' in body(page)
+    assert f'Not {user["login"]}?' in body(page)  # the consent page offers it too
+    redirect = browser.consent(page)
+    assert exchange(server, browser, redirect).status_int == 200
+    assert McpGrant().findOne()['userId'] == user['_id']
 
 
 def test_refresh_lifetime_is_capped(server, user, provider):
