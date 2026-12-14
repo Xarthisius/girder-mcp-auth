@@ -21,7 +21,7 @@ from .uri import canonical_origin
 
 logger = logging.getLogger(__name__)
 
-#: Seconds a positive introspection answer is reused, so not every tool call is a Girder round
+#: Seconds an introspection answer is reused, so not every tool call is a Girder round
 #: trip. The trade: a revoked token keeps working here this long (mcp-auth D15).
 CACHE_SECONDS = 60
 
@@ -40,7 +40,12 @@ class IntrospectionVerifier:
     def __init__(self, issuer, api_url):
         self.issuer = issuer
         self.url = f'{api_url}/mcp_auth/introspect'
-        self._cache = TTLCache(maxsize=10_000, ttl=CACHE_SECONDS)
+        # One client, so introspection reuses its connections to Girder.
+        self._client = httpx2.AsyncClient()
+        self._valid = TTLCache(maxsize=10_000, ttl=CACHE_SECONDS)
+        # Invalid tokens too, so a client retrying one is not a Girder round trip each time. Kept
+        # apart, so a flood of bad tokens cannot evict the valid ones.
+        self._invalid = TTLCache(maxsize=10_000, ttl=CACHE_SECONDS)
 
     async def verify_token(self, token):
         # Girder tokens are ASCII letters and digits; anything else is not one, and may not even
@@ -48,11 +53,19 @@ class IntrospectionVerifier:
         if not (token.isascii() and token.isalnum()):
             return None
         key = hashlib.sha256(token.encode()).hexdigest()
-        if access := self._cache.get(key):
+        if self._invalid.get(key):
+            return None
+        if access := self._valid.get(key):
             return access
+        if access := await self._introspect(token):
+            self._valid[key] = access
+        else:
+            self._invalid[key] = True
+        return access
+
+    async def _introspect(self, token):
         # Girder reads tokens from Girder-Token, never Authorization (mcp-auth D9).
-        async with httpx2.AsyncClient() as client:
-            resp = await client.get(self.url, headers={'Girder-Token': token})
+        resp = await self._client.get(self.url, headers={'Girder-Token': token})
         if resp.status_code in REJECTED_REQUEST:
             # Girder (or a proxy) refused the request itself, e.g. a token too long for a header.
             logger.warning(
@@ -66,7 +79,7 @@ class IntrospectionVerifier:
         info = resp.json()
         if not info['active'] or info['iss'] != self.issuer:
             return None
-        self._cache[key] = access = AccessToken(
+        return AccessToken(
             token=token,
             client_id=info['client_id'],
             scopes=info['scope'].split(),
@@ -75,7 +88,6 @@ class IntrospectionVerifier:
             subject=info['sub'],
             claims={'iss': info['iss']},
         )
-        return access
 
 
 class GirderMCPServer(MCPServer):

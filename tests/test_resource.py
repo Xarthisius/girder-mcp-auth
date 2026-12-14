@@ -90,17 +90,25 @@ def test_verifier(girder, user, make_mcp_token):
     token = make_mcp_token(user, scope=SCOPES, resource=mcpUrl)
     verifier = IntrospectionVerifier(origin, f'{origin}/api/v1')
 
-    access = asyncio.run(verifier.verify_token(token['_id']))
-    assert access.scopes == SCOPES
-    assert access.resource == mcpUrl
-    assert access.subject == str(user['_id'])
-    assert asyncio.run(verifier.verify_token('nope')) is None
+    async def check():  # one event loop: the verifier keeps its connections to Girder
+        access = await verifier.verify_token(token['_id'])
+        assert access.scopes == SCOPES
+        assert access.resource == mcpUrl
+        assert access.subject == str(user['_id'])
+        assert await verifier.verify_token('nope') is None
 
-    # Cached: a revoked token keeps working for up to CACHE_SECONDS (D15).
-    Token().remove(token)
-    assert asyncio.run(verifier.verify_token(token['_id'])) == access
-    fresh = IntrospectionVerifier(origin, f'{origin}/api/v1')
-    assert asyncio.run(fresh.verify_token(token['_id'])) is None
+        # Cached: a revoked token keeps working for up to CACHE_SECONDS (D15).
+        Token().remove(token)
+        assert await verifier.verify_token(token['_id']) == access
+        fresh = IntrospectionVerifier(origin, f'{origin}/api/v1')
+        assert await fresh.verify_token(token['_id']) is None
+
+        # Answers are cached either way: with introspection now failing, neither token asks again.
+        verifier.url = f'{origin}/api/v1/no-such-route'
+        assert await verifier.verify_token(token['_id']) == access
+        assert await verifier.verify_token('nope') is None
+
+    asyncio.run(check())
 
 
 def test_verifier_checks_the_issuer(girder, user, make_mcp_token):
