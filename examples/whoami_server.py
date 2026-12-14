@@ -56,5 +56,5 @@ if __name__ == '__main__':
         'streamable-http',
         host=os.environ.get('HOST', '127.0.0.1'),
         port=url.port or 8000,
-        streamable_http_path=url.path,
+        streamable_http_path=url.path or '/',
     )

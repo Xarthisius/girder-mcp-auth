@@ -115,7 +115,13 @@ def _validateIssuer(doc):
         except ValueError:
             raise ValidationException('Issuer must be an absolute URL.', 'value') from None
         parts = urlsplit(value)
-        if parts.path.strip('/') or parts.query or parts.fragment or parts.username:
+        if (
+            parts.path.strip('/')
+            or parts.query
+            or parts.fragment
+            or parts.username
+            or parts.password
+        ):
             raise ValidationException(
                 'Issuer must be a bare origin (scheme://host[:port]) with no path.', 'value'
             )

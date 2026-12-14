@@ -110,12 +110,20 @@ def test_verifier_checks_the_issuer(girder, user, make_mcp_token):
     assert asyncio.run(impostor.verify_token(token['_id'])) is None
 
 
-def test_verifier_refused_by_girder(girder, user, make_mcp_token):
-    """A 4xx is about the request, so the token is invalid: a 401, not a 500."""
+def test_verifier_request_refused(girder):
+    """Girder refusing the request itself means the token is not a valid one: a 401, not a 500."""
+    origin, _ = girder
+    verifier = IntrospectionVerifier(origin, f'{origin}/api/v1')
+    assert asyncio.run(verifier.verify_token('a' * 100_000)) is None
+
+
+def test_verifier_outage_is_not_a_bad_token(girder, user, make_mcp_token):
+    """Any other error (here a wrong api_url) raises, so clients keep their valid tokens."""
     origin, mcpUrl = girder
     token = make_mcp_token(user, scope=SCOPES, resource=mcpUrl)
     verifier = IntrospectionVerifier(origin, f'{origin}/api/v1/no-such-route')
-    assert asyncio.run(verifier.verify_token(token['_id'])) is None
+    with pytest.raises(httpx2.HTTPStatusError):
+        asyncio.run(verifier.verify_token(token['_id']))
 
 
 @pytest.mark.parametrize('spelling', ['{origin}/', 'HTTP://{host}'])
@@ -192,8 +200,9 @@ def test_refusals(mcp_server, user, make_mcp_token, token_args, status):
     assert 'resource_metadata="' in resp.headers['WWW-Authenticate']
 
 
-def test_malformed_token_is_a_401(mcp_server):
-    headers = {'Authorization': 'Bearer tök'.encode('latin-1'), 'Accept': 'application/json'}
+@pytest.mark.parametrize('token', ['tök'.encode('latin-1'), b' abc'])
+def test_malformed_token_is_a_401(mcp_server, token):
+    headers = {'Authorization': b'Bearer ' + token, 'Accept': 'application/json'}
     resp = httpx2.post(
         mcp_server, json={'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}, headers=headers
     )

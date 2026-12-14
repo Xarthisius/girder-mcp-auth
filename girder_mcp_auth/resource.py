@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 #: trip. The trade: a revoked token keeps working here this long (mcp-auth D15).
 CACHE_SECONDS = 60
 
+#: HTTP statuses that refuse the introspection request itself, so the token is not a valid one:
+#: Bad Request, Content Too Large, Request Header Fields Too Large.
+REJECTED_REQUEST = {400, 413, 431}
+
 
 class IntrospectionVerifier:
     """Checks a bearer token with the plugin's self-introspection endpoint (mcp-auth D15).
@@ -39,8 +43,9 @@ class IntrospectionVerifier:
         self._cache = TTLCache(maxsize=10_000, ttl=CACHE_SECONDS)
 
     async def verify_token(self, token):
-        # Girder tokens are ASCII; anything else is not one, and would not fit in a header.
-        if not token.isascii():
+        # Girder tokens are ASCII letters and digits; anything else is not one, and may not even
+        # fit in a header (a space or a non-ASCII character).
+        if not (token.isascii() and token.isalnum()):
             return None
         key = hashlib.sha256(token.encode()).hexdigest()
         if access := self._cache.get(key):
@@ -48,14 +53,15 @@ class IntrospectionVerifier:
         # Girder reads tokens from Girder-Token, never Authorization (mcp-auth D9).
         async with httpx2.AsyncClient() as client:
             resp = await client.get(self.url, headers={'Girder-Token': token})
-        if resp.is_client_error:
-            # Girder (or a proxy) refused the request, e.g. a token too long for a header.
+        if resp.status_code in REJECTED_REQUEST:
+            # Girder (or a proxy) refused the request itself, e.g. a token too long for a header.
             logger.warning(
                 'Introspection answered HTTP %d; treating the token as invalid', resp.status_code
             )
             return None
-        # Girder down or failing is an outage, not a bad token: let it show as one, so clients
-        # do not throw away valid tokens and sign users in again.
+        # Anything else (Girder down or failing, rate limited, a wrong api_url) is an outage, not a
+        # bad token: let it show as one, so clients do not throw away valid tokens and sign users
+        # in again.
         resp.raise_for_status()
         info = resp.json()
         if not info['active'] or info['iss'] != self.issuer:

@@ -34,6 +34,7 @@ def test_issuer_from_server_root(server):
         'https://girder.example.org/api',
         'http://girder.example.org',
         'https://user@girder.example.org',
+        'https://:secret@girder.example.org',
     ],
 )
 def test_issuer_rejects(server, value):
