@@ -15,6 +15,7 @@ def test_defaults(server):
     assert Setting().get(PluginSettings.REFRESH_TOKEN_MAX_LIFETIME) == 90
     assert Setting().get(PluginSettings.DCR_ENABLED) is True
     assert Setting().get(PluginSettings.ALLOW_DATA_OWN) is False
+    assert Setting().get(PluginSettings.ALLOW_ADMINS) is False
     assert Setting().get(PluginSettings.RESOURCE_SERVERS) == []
 
 

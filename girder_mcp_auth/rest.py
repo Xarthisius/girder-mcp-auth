@@ -21,15 +21,21 @@ from .server import (
     Issuer,
     build_server,
     record_grant,
+    remove_unused_clients,
     resource_servers,
     revoke_grant,
 )
-from .settings import PluginSettings, api_url, get_issuer
+from .settings import PluginSettings, admin_refused, api_url, get_issuer
 from .uri import LOOPBACK_HOSTS
 
 INACTIVE = {'active': False}
 
 SERVER = build_server()
+
+
+def available():
+    """The plugin answers only when enabled and it has an issuer to name itself by."""
+    return Setting().get(PluginSettings.ENABLED) and bool(get_issuer())
 
 
 def flow_endpoint(fun):
@@ -38,7 +44,7 @@ def flow_endpoint(fun):
     @functools.wraps(fun)
     def wrapped(*args, **kwargs):
         try:
-            if not Setting().get(PluginSettings.ENABLED) or not get_issuer():
+            if not available():
                 raise PageError('Not available', 'MCP sign-in is not enabled here.', 404)
             return fun(*args, **kwargs)
         except PageError as e:
@@ -101,6 +107,8 @@ def _request_user(doc):
         User().verifyLogin(user)
     except AccessException:
         raise PageError('Sign-in failed', 'This account cannot sign in.', 403) from None
+    if admin_refused(user):
+        _deny(doc, 'Administrators cannot connect MCP clients on this site. Use a regular account.')
     return user
 
 
@@ -234,37 +242,36 @@ class McpAuth(Resource):
 
     # --- token, revocation, registration (machine-to-machine) -----------------------------------
 
-    def _oauth_post(self, endpoint):
+    def _form_endpoint(self, endpoint, respond):
+        """Run an authlib endpoint that takes a form body; answer in JSON either way."""
+        if not available():
+            raise RestException('Not found.', 404)
         url = f'{api_url(get_issuer())}/{endpoint}'
-        return GirderOAuth2Request(
+        request = GirderOAuth2Request(
             'POST', url, form=cherrypy.request.body.params, headers=cherrypy.request.headers
         )
+        return _json_response(respond(request))
 
     @access.public
     @describeRoute(
         Description('OAuth 2.1 token endpoint: authorization_code and refresh_token grants.')
     )
     def token(self, params):
-        if not Setting().get(PluginSettings.ENABLED):
-            raise RestException('Not found.', 404)
-        return _json_response(SERVER.create_token_response(self._oauth_post('token')))
+        return self._form_endpoint('token', SERVER.create_token_response)
 
     @access.public
     @describeRoute(Description('RFC 7009 token revocation.'))
     def revoke(self, params):
-        if not Setting().get(PluginSettings.ENABLED):
-            raise RestException('Not found.', 404)
-        return _json_response(
-            SERVER.create_endpoint_response('revocation', self._oauth_post('revoke'))
+        return self._form_endpoint(
+            'revoke', lambda request: SERVER.create_endpoint_response('revocation', request)
         )
 
     @access.public
     @describeRoute(Description('RFC 7591 dynamic client registration (public clients only).'))
     def register(self, params):
-        if not Setting().get(PluginSettings.ENABLED) or not Setting().get(
-            PluginSettings.DCR_ENABLED
-        ):
+        if not available() or not Setting().get(PluginSettings.DCR_ENABLED):
             raise RestException('Not found.', 404)
+        remove_unused_clients()
         if McpClient().find({'source': 'dcr'}).count() >= Setting().get(
             PluginSettings.DCR_MAX_CLIENTS
         ):
@@ -291,7 +298,7 @@ class McpAuth(Resource):
     )
     def introspect(self):
         setResponseHeader('Cache-Control', 'no-store')
-        if not Setting().get(PluginSettings.ENABLED):
+        if not available():
             return INACTIVE
         # The resource server sends the token as a header; getCurrentToken never reads cookies
         # here, and it returns the token whatever this endpoint's scopes are.
@@ -302,10 +309,13 @@ class McpAuth(Resource):
         if token['expires'] <= datetime.datetime.now(datetime.timezone.utc):
             return INACTIVE
         # Core does not check user status per request; a disabled user's token stops here.
-        user = User().load(token['userId'], force=True, fields=['status'])
-        if not user or user.get('status', 'enabled') != 'enabled':
+        user = User().load(token['userId'], force=True, fields=['status', 'admin'])
+        if not user or user.get('status', 'enabled') != 'enabled' or admin_refused(user):
             return INACTIVE
         mcp = token['mcp']
+        # A resource server removed from the settings is decommissioned: its tokens stop here.
+        if mcp['resource'] not in resource_servers():
+            return INACTIVE
         return {
             'active': True,
             'scope': ' '.join(sorted(token['scope'])),

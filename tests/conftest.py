@@ -190,6 +190,13 @@ class Browser:
         return self.consent(page)
 
 
+def latest_request_id():
+    """The newest pending authorization request."""
+    from girder_mcp_auth.models import McpAuthRequest
+
+    return McpAuthRequest().findOne(sort=[('created', -1)])['_id']
+
+
 def token_request(server, **form):
     return server.request('/mcp_auth/token', method='POST', params=form)
 

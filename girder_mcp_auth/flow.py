@@ -1,8 +1,9 @@
 """The pending authorization request between /authorize and the code (mcp-auth D8, D14).
 
-A request is bound to the browser that started it by a nonce cookie whose hash is stored on the
-request. The cookie's path is the API root, so the browser also sends it to the OAuth provider's
-callback: an identity is recorded on a request only from the browser that holds its nonce.
+A request is bound to the browser that started it: the browser holds a random ID in a cookie,
+and the request stores its hash. The cookie's path is the API root, so the browser also sends it
+to the OAuth provider's callback: an identity is recorded on a request only from the browser
+that started it.
 """
 
 import datetime
@@ -24,18 +25,22 @@ from .server import hash_secret, utcnow
 from .settings import api_url, get_issuer
 
 REQUEST_LIFETIME = datetime.timedelta(minutes=15)
+#: One cookie per browser, not per request, so a page that opens /authorize again and again
+#: cannot grow the browser's /api/v1 cookie header past a proxy's limit.
+COOKIE_NAME = 'mcp_auth_browser'
 COOKIE_PATH = '/api/v1'
 
 
-def _cookie_name(requestId):
-    return 'mcp_auth_%s' % requestId
+def _browser_id():
+    cookie = cherrypy.request.cookie.get(COOKIE_NAME)
+    return cookie.value if cookie is not None else None
 
 
 def create_request(query, grant):
     """Store a validated authorization request and bind it to this browser."""
     request = grant.request
     requestId = secrets.token_urlsafe(24)
-    nonce = secrets.token_urlsafe(32)
+    browserId = _browser_id() or secrets.token_urlsafe(32)
     now = utcnow()
     doc = McpAuthRequest().save(
         {
@@ -45,7 +50,7 @@ def create_request(query, grant):
             'redirectUri': request.payload.redirect_uri,
             'scope': request.mcp_scopes,
             'resource': request.mcp_resource,
-            'nonceHash': hash_secret(nonce),
+            'browserHash': hash_secret(browserId),
             'csrf': secrets.token_urlsafe(32),
             'userId': None,
             'created': now,
@@ -53,21 +58,21 @@ def create_request(query, grant):
         }
     )
     cookie = cherrypy.response.cookie
-    name = _cookie_name(requestId)
-    cookie[name] = nonce
-    cookie[name]['path'] = COOKIE_PATH
-    cookie[name]['max-age'] = int(REQUEST_LIFETIME.total_seconds())
-    cookie[name]['httponly'] = True
+    cookie[COOKIE_NAME] = browserId
+    cookie[COOKIE_NAME]['path'] = COOKIE_PATH
+    cookie[COOKIE_NAME]['max-age'] = int(REQUEST_LIFETIME.total_seconds())
+    cookie[COOKIE_NAME]['httponly'] = True
     # Lax: the cookie still rides the provider's top-level redirect back to the callback.
-    cookie[name]['samesite'] = 'Lax'
-    if cherrypy.request.scheme == 'https' or cherrypy.request.base.startswith('https'):
-        cookie[name]['secure'] = True
+    cookie[COOKIE_NAME]['samesite'] = 'Lax'
+    # From the issuer, not the request: behind a TLS-terminating proxy CherryPy sees http.
+    if get_issuer().startswith('https'):
+        cookie[COOKIE_NAME]['secure'] = True
     return doc
 
 
-def _nonce_matches(doc):
-    cookie = cherrypy.request.cookie.get(_cookie_name(doc['_id']))
-    return cookie is not None and hmac.compare_digest(hash_secret(cookie.value), doc['nonceHash'])
+def _same_browser(doc):
+    browserId = _browser_id()
+    return browserId is not None and hmac.compare_digest(hash_secret(browserId), doc['browserHash'])
 
 
 def load_request(requestId):
@@ -75,7 +80,7 @@ def load_request(requestId):
     doc = McpAuthRequest().findOne({'_id': requestId})
     if doc is None or doc['expires'] <= utcnow():
         raise PageError('Sign-in expired', 'This sign-in has expired. Start again from your app.')
-    if not _nonce_matches(doc):
+    if not _same_browser(doc):
         raise PageError(
             'Wrong browser',
             'This sign-in was started in a different browser. Start again from your app, in the '
@@ -88,12 +93,8 @@ def load_request(requestId):
 
 
 def finish_request(doc):
+    # The browser cookie stays: other sign-ins from this browser may still be pending.
     McpAuthRequest().removeWithQuery({'_id': doc['_id']})
-    cookie = cherrypy.response.cookie
-    name = _cookie_name(doc['_id'])
-    cookie[name] = ''
-    cookie[name]['path'] = COOKIE_PATH
-    cookie[name]['max-age'] = 0
 
 
 def set_user(doc, user):
@@ -161,7 +162,7 @@ def on_oauth_callback(event):
     doc = McpAuthRequest().findOne({'_id': redirect[len(prefix) :]})
     if doc is None or doc['expires'] <= utcnow() or doc['userId'] is not None:
         return
-    if not _nonce_matches(doc):
+    if not _same_browser(doc):
         # Someone else's sign-in link: never attach this identity to that request (D14).
         McpAuthRequest().update(
             {'_id': doc['_id']},

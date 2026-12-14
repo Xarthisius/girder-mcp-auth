@@ -30,12 +30,13 @@ from girder.exceptions import AccessException, ValidationException
 from girder.models.setting import Setting
 from girder.models.token import Token
 from girder.models.user import User
+from pymongo import ReturnDocument
 
 from . import cimd
 from .metadata import build_metadata
 from .models import McpAuthCode, McpClient, McpGrant, McpRefreshToken
 from .scopes import expand_scopes
-from .settings import PluginSettings, get_issuer
+from .settings import PluginSettings, admin_refused, get_issuer
 from .uri import LOOPBACK_HOSTS, canonical_resource, is_secure_or_loopback
 
 
@@ -57,7 +58,10 @@ class InvalidTargetError(OAuth2Error):
 
 
 class GirderOAuth2Request(OAuth2Request):
-    """Built by the REST layer from ``cherrypy.request``: query args, form body, headers."""
+    """Built by the REST layer from ``cherrypy.request``: query args, form body, headers.
+
+    Girder core already refuses a repeated parameter (RFC 6749 §3.1), so each has one value.
+    """
 
     def __init__(self, method, url, form=None, headers=None):
         super().__init__(method, url, headers=headers or {})
@@ -127,16 +131,6 @@ class Client(ClientMixin):
             or (self.doc['clientId'])
         )
 
-    @property
-    def is_cimd(self):
-        return self.doc['source'] == 'cimd'
-
-    @property
-    def loopback_only(self):
-        return all(
-            urlsplit(uri).hostname in LOOPBACK_HOSTS for uri in self.metadata['redirect_uris']
-        )
-
     def get_client_id(self):
         return self.doc['clientId']
 
@@ -189,15 +183,13 @@ def check_resource(request, redirect_uri=None):
     """The canonical resource this request is for, or an error (redirected when we can)."""
     ctx = {'redirect_uri': redirect_uri, 'state': request.payload.state} if redirect_uri else {}
     servers = resource_servers()
-    values = request.payload.datalist.get('resource', [])
-    if len(values) > 1:
-        raise InvalidTargetError('Only one resource per request is supported.', **ctx)
-    if not values:
+    resource = request.payload.data.get('resource')
+    if not resource:
         if len(servers) == 1:
             return next(iter(servers))
         raise InvalidTargetError('The resource parameter is required.', **ctx)
     try:
-        resource = canonical_resource(values[0])
+        resource = canonical_resource(resource)
     except ValueError:
         raise InvalidTargetError('Invalid resource.', **ctx) from None
     if resource not in servers:
@@ -348,6 +340,8 @@ class RefreshTokenGrant(grants.RefreshTokenGrant):
             if user is None:
                 raise AccessException('User no longer exists.')
             User().verifyLogin(user)
+            if admin_refused(user):
+                raise AccessException('Administrators cannot use MCP clients here (D20).')
         except AccessException:
             # Core never checks status per request; this is where a disabled user stops (D16).
             revoke_grant(refresh_token['grantId'])
@@ -378,23 +372,21 @@ def revoke_grant(grantId):
 
 
 def record_grant(user, client, resource, scopes):
-    """Remember consent for (user, client, resource), widening its scopes. Returns the grant."""
+    """Remember consent for (user, client, resource), widening its scopes. Returns the grant.
+
+    One upsert, so two first consents racing each other land on the same grant.
+    """
     now = utcnow()
-    grant = McpGrant().findOne(
-        {'userId': user['_id'], 'clientId': client.get_client_id(), 'resource': resource}
+    return McpGrant().collection.find_one_and_update(
+        {'userId': user['_id'], 'clientId': client.get_client_id(), 'resource': resource},
+        {
+            '$addToSet': {'scope': {'$each': list(scopes)}},
+            '$set': {'clientName': client.name, 'updated': now},
+            '$setOnInsert': {'created': now},
+        },
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
     )
-    if grant is None:
-        grant = {
-            'userId': user['_id'],
-            'clientId': client.get_client_id(),
-            'resource': resource,
-            'scope': [],
-            'created': now,
-        }
-    grant['scope'] = sorted(set(grant['scope']) | set(scopes))
-    grant['clientName'] = client.name
-    grant['updated'] = now
-    return McpGrant().save(grant)
 
 
 def make_token(
@@ -420,7 +412,16 @@ class Server(AuthorizationServer):
     def save_token(self, token, request):
         """Mint the Girder token behind the access token (D2) and store the refresh token."""
         now = utcnow()
-        scopes = sorted(expand_scopes(scope_to_list(token['scope'])))
+        # The deployment may have changed since consent. invalid_grant, because the code or
+        # refresh token is spent by now, and it is what clients answer by signing in again.
+        if request.mcp_resource not in resource_servers():
+            raise InvalidGrantError('This MCP server is no longer served here. Sign in again.')
+        try:
+            scopes = sorted(expand_scopes(scope_to_list(token['scope'])))
+        except ValidationException:
+            raise InvalidGrantError(
+                'A granted scope is no longer offered. Sign in again.'
+            ) from None
         lifetime = Setting().get(PluginSettings.ACCESS_TOKEN_LIFETIME)
         access = Token().createToken(request.user, days=lifetime / 86400, scope=scopes)
         access['mcp'] = {
@@ -497,6 +498,21 @@ class Revocation(RevocationEndpoint):
         # Either kind ends the whole chain: the client asked to be signed out (RFC 7009 §2.1).
         grantId = token['mcp']['grantId'] if 'mcp' in token else token['grantId']
         revoke_grant_tokens(grantId)
+
+
+#: A DCR client with no grant this long after registering is deleted (D13).
+UNUSED_CLIENT_LIFETIME = datetime.timedelta(hours=24)
+
+
+def remove_unused_clients():
+    """Delete DCR clients that never got a grant, so junk registrations cannot fill the cap."""
+    McpClient().removeWithQuery(
+        {
+            'source': 'dcr',
+            'created': {'$lt': utcnow() - UNUSED_CLIENT_LIFETIME},
+            'clientId': {'$nin': McpGrant().collection.distinct('clientId')},
+        }
+    )
 
 
 class Registration(ClientRegistrationEndpoint):

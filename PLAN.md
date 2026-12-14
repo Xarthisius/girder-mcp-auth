@@ -20,10 +20,11 @@
 ## RESUME HERE
 
 - **State right now:** P2 done (2026-12-14): the whole authorization server works
-  in tests (122 pass) — CIMD/DCR clients, provider or session login, consent, code + PKCE, refresh
+  in tests (130 pass) — CIMD/DCR clients, provider or session login, consent, code + PKCE, refresh
   rotation with reuse detection, revocation, grant management, user-removal cleanup. Not yet
   exercised by a real MCP client (P4) and no resource library (P3). A security review of P1–P2
-  (2026-12-14) fixed three token-lifecycle races; what it left for later is under
+  (2026-12-14, two rounds) fixed token-lifecycle races, decommissioned resources and scopes,
+  a cookie bomb and DCR exhaustion; what it left for later is under
   [Security review](#security-review-2026-12-14).
 - **Next action:** P3 — the resource library and an example server.
 - **Conventions:** `CLAUDE.md` — ease of understanding first, use libraries, less code.
@@ -90,13 +91,14 @@ Never renumber; code comments cite these as `mcp-auth D3` (this repo has no plan
 | D10 | **Token "passthrough" is deliberate and bounded — and audience binding only protects other MCP servers, not Girder.** The MCP spec forbids an MCP server forwarding a client's token to an upstream that was not its audience. Here Girder is both issuer and upstream. An MCP access token *is* a Girder token: the client holding it can call `/api/v1` directly with `Girder-Token`, bypassing the MCP server. Against Girder the only limit is the token's scopes (D3); the audience check (D15) stops replay at a *different* MCP resource server on the same Girder. | Written down because a reviewer reading the spec will flag it — and should find the honest version of the reasoning, not an overclaim. | 2026-12-08 |
 | D11 | **MCP servers run as separate services**, not mounted inside Girder's ASGI app. | Long-lived streamed MCP connections would compete with API workers, and a compromised tool server should not share Girder's process. | 2026-12-08 |
 | D12 | **authlib (≥ 1.9.11, < 2) for the grant mechanics**, behind a thin adapter to Girder's request/response objects. It supplies the code grant, PKCE, refresh rotation, 7009, 7591, the 8414/9207 metadata models and the `iss` extension; the plugin supplies RFC 8707, CIMD, loopback matching, S256-only and the 7662-shaped self-introspection (P0.5 list). | Hand-rolled OAuth gets PKCE/redirect validation subtly wrong; authlib's server core is framework-agnostic. Confirmed by the P0.5 spike. | 2026-12-08, rev. 2026-12-14 |
-| D13 | **Client registration: CIMD first, DCR as a bounded fallback.** Metadata advertises `client_id_metadata_document_supported: true`; an `https` `client_id` with a path is fetched at `/authorize` (JSON, `client_id` equal to the URL, `redirect_uris` required; cached per HTTP headers; SSRF-guarded — https only, private/loopback/link-local addresses refused after resolution, size and time limits, no redirects). DCR (`/register`) stays **on by default** but bounded — per-IP rate limit, a cap on total clients, clients with no grant garbage-collected after 24 h — and accepts `application_type: "native"` with loopback redirects. A setting can disable DCR. | 2026-07-28 deprecates DCR in favour of CIMD, and claude.ai and Claude Code both use CIMD — claude.ai only when metadata has both the CIMD flag and `"none"` auth method. But the MCP Inspector uses DCR unless the user configures a CIMD URL, so DCR cannot go yet. | 2026-12-08, rev. 2026-12-14 |
-| D14 | **A pending authorization request is bound to the browser that started it.** `/authorize` sets an HttpOnly, Secure, SameSite=Lax cookie `mcp_auth_<requestId>` with **path `/api/v1`** holding a random nonce whose hash is stored on the request. The path matters: the browser then also sends it to the OAuth plugin's callback, where our `auth_callback.after` hook records the user only if the nonce matches — otherwise it marks the request failed. `/continue` and the consent GET and POST check it again. The consent form also carries a per-request CSRF token. | Without it: attacker starts `/authorize` with their own client, sends the login link to a victim already signed in at the provider (silent login), and POSTs consent themselves — the code goes to the attacker's redirect URI. Lax still lets the cookie ride the provider's top-level redirect back. With the cookie scoped to `/api/v1/mcp_auth` (the first version of this decision) the callback could not see it, and the victim's identity would have been recorded on the attacker's request before any check ran. | 2026-12-08, rev. 2026-12-14 |
+| D13 | **Client registration: CIMD first, DCR as a bounded fallback.** Metadata advertises `client_id_metadata_document_supported: true`; an `https` `client_id` with a path is fetched at `/authorize` (JSON, `client_id` equal to the URL, `redirect_uris` required; cached for a fixed hour, with a day of grace if a refetch fails; SSRF-guarded — https only, private/loopback/link-local addresses refused after resolution, size and time limits, no redirects). DCR (`/register`) stays **on by default** but bounded — a cap on total clients, clients with no grant garbage-collected after 24 h (on each registration), and a per-IP rate limit (P6, R7) — and accepts `application_type: "native"` with loopback redirects. A setting can disable DCR. | 2026-07-28 deprecates DCR in favour of CIMD, and claude.ai and Claude Code both use CIMD — claude.ai only when metadata has both the CIMD flag and `"none"` auth method. But the MCP Inspector uses DCR unless the user configures a CIMD URL, so DCR cannot go yet. Fixed-hour caching instead of `Cache-Control`: simpler, and enough. | 2026-12-08, rev. 2026-12-14 (×2) |
+| D14 | **A pending authorization request is bound to the browser that started it.** `/authorize` sets an HttpOnly, Secure, SameSite=Lax cookie `mcp_auth_browser` with **path `/api/v1`** holding a random browser ID (reused if already set) whose hash is stored on the request. **One cookie per browser, not per request**, so a page that opens `/authorize` repeatedly cannot push the `/api/v1` cookie header past a proxy's size limit (a cookie bomb), and several sign-ins in one browser still work. The path matters: the browser then also sends it to the OAuth plugin's callback, where our `auth_callback.after` hook records the user only if the browser ID matches — otherwise it marks the request failed. `/continue` and the consent GET and POST check it again. The consent form also carries a per-request CSRF token. | Without it: attacker starts `/authorize` with their own client, sends the login link to a victim already signed in at the provider (silent login), and POSTs consent themselves — the code goes to the attacker's redirect URI. Lax still lets the cookie ride the provider's top-level redirect back. With the cookie scoped to `/api/v1/mcp_auth` (the first version of this decision) the callback could not see it, and the victim's identity would have been recorded on the attacker's request before any check ran. A per-request cookie (the second version) let any page set dozens. | 2026-12-08, rev. 2026-12-14 (×2) |
 | D15 | **Introspection is self-introspection**: `GET /mcp_auth/introspect`, called by the resource server *with the token being checked* as `Girder-Token`, returns RFC 7662-shaped `{active, scope, client_id, sub, aud, iss, exp, iat, token_type}` for that token only. Anything that is not a live MCP token — none, unknown, expired (checked here, not trusted to the TTL monitor), a web session token, a user no longer `enabled`, or the plugin disabled — is `{"active": false}` with 200. The route is `@access.public`, not `@access.token`: the latter would answer an unknown token with 401 and an expired one with `active: false`, two shapes for one answer. | Only someone already holding the token can ask about it, so it leaks nothing and needs no per-resource-server credential store. The resource server checks `aud` against its own URL. The user-status check costs one indexed read per cache miss (the resource library caches for ≤ 60 s) and closes the window D16 leaves open between refreshes. | 2026-12-08, rev. 2026-12-14 |
 | D16 | **User lifecycle is enforced by the plugin.** The refresh grant calls `User().verifyLogin(user)` and refuses (and revokes the grant) for a disabled or removed user. `model.user.remove` deletes the user's grants, refresh tokens and pending requests (core already deletes their `Token`s). | Core does not check `status` on token use, so without this a disabled user's refresh chain runs to the 90-day cap. | 2026-12-08 |
 | D17 | **RFC 9207 `iss` in every authorization response** (success and error redirects), with `authorization_response_iss_parameter_supported: true` in metadata. The issuer is the bare origin; metadata is served only at `/.well-known/oauth-authorization-server` (clients try it first for a path-less issuer, and its `issuer` must equal that origin exactly) — no `openid-configuration`. | 2026-07-28 makes `iss` a SHOULD for the AS and a MUST check for clients, and says it will become a MUST; the TS SDK (hence the Inspector) already enforces it. | 2026-12-14 |
 | D18 | **RFC 8707 `resource` binds the token, with one lenient case.** `resource` is compared after canonicalisation (lowercase scheme/host, no trailing slash, no fragment) against the registered resource servers; unknown → `invalid_target`. If a request omits it and exactly one resource server is registered, that one is used; otherwise `invalid_request`. The grant records it; refresh cannot change it. Protected-resource metadata's `resource` is the MCP URL exactly as users enter it, path included. | The spec makes `resource` a client MUST, and the TS SDK sends it on both requests; Anthropic's docs do not mention it, so P4 must check whether claude.ai and Claude Code send it before the lenient case is removed. | 2026-12-14 |
-| D19 | **The consent page shows the redirect URI's host, and warns when every redirect URI is loopback.** Refresh tokens are issued to any client whose `grant_types` include `refresh_token`; `offline_access` is not listed in `scopes_supported`. A spent or unknown refresh token gets `invalid_grant`. | Host display is a spec MUST and the loopback warning a SHOULD, because CIMD cannot stop `localhost` impersonation. Listing `offline_access` makes Claude and the SDK add it (and can force `prompt=consent`); the spec says not to put it in the resource's scopes. Claude treats only `invalid_grant` as "sign in again". | 2026-12-14 |
+| D19 | **The consent page shows the redirect URI's host, and warns when the requested redirect URI is loopback** (the same test that makes D7 always ask). Refresh tokens are issued to any client whose `grant_types` include `refresh_token`; `offline_access` is not listed in `scopes_supported`. A spent or unknown refresh token gets `invalid_grant`. | Host display is a spec MUST and the loopback warning a SHOULD, because CIMD cannot stop `localhost` impersonation. Judging the requested URI rather than all declared ones is stricter: a client that also declares an https URI is still warned about when it uses its loopback one. Listing `offline_access` makes Claude and the SDK add it (and can force `prompt=consent`); the spec says not to put it in the resource's scopes. Claude treats only `invalid_grant` as "sign in again". | 2026-12-14, rev. 2026-12-14 |
+| D20 | **Site administrators cannot connect MCP clients unless `mcp_auth.allow_admins` is on (default off).** An admin reaching consent is sent back to the client with `access_denied` ("Administrators cannot connect MCP clients on this site. Use a regular account."); a refresh for an admin fails and revokes the grant, as for a disabled user (D16); introspection reports an admin's token inactive. Turning the setting off therefore ends existing admin connections within the resource library's cache window. | D3 narrows *what* a token does, not *whose data*: Girder's access checks pass admins through every ACL, so `core.data.read`/`write` from an admin reach every folder on the deployment, and a leaked admin token is far worse than a user's. A deployment that wants admin agents opts in. | 2026-12-14 |
 
 ## Endpoints the plugin adds
 
@@ -108,19 +110,20 @@ Under Girder's API root unless noted; final paths fixed in P1.
 | `POST /mcp_auth/register` | RFC 7591 dynamic client registration (D13); JSON body. `/token` and `/revoke` take `application/x-www-form-urlencoded` |
 | `GET /mcp_auth/authorize` | validates the request, sets the D14 cookie, identifies the user per D8, then consent |
 | `GET /mcp_auth/continue/:requestId` | return target of the provider login (prefix on `oauth.allowed_redirects`); also receives `?error=` |
-| `GET/POST /mcp_auth/consent/:requestId` | server-rendered consent page; POST (nonce + CSRF token, D14) issues the code |
+| `GET/POST /mcp_auth/consent/:requestId` | server-rendered consent page; POST (browser cookie + CSRF token, D14) issues the code |
 | `POST /mcp_auth/token` | `authorization_code` (+PKCE, + `resource` per RFC 8707) and `refresh_token` grants |
 | `POST /mcp_auth/revoke` | RFC 7009 |
 | `GET /mcp_auth/introspect` | self-introspection (D15) |
 | `GET /mcp_auth/grants`, `DELETE /mcp_auth/grants/:id` | the user's connected clients; plain `@access.user` (`USER_AUTH` — the web UI, never an MCP token) |
 
 Collections: `mcp_auth_client`, `mcp_auth_request` (pending authorization, TTL-indexed, minutes;
-holds the browser-nonce hash and, after login, `userId`), `mcp_auth_code` (TTL-indexed, ≤ 60 s,
+holds the browser-ID hash and, after login, `userId`), `mcp_auth_code` (TTL-indexed, ≤ 60 s,
 one-time), `mcp_auth_grant`, `mcp_auth_refresh` (hashed).
 Settings (`girder_mcp_auth/settings.py`): `mcp_auth.enabled` (default off), `mcp_auth.issuer`
 (bare origin; default the origin of `core.server_root`), `access_token_lifetime` (s, 3600),
 `refresh_token_lifetime` / `refresh_token_max_lifetime` (days, 30 / 90), `dcr_enabled` (on),
-`dcr_max_clients` (1000), `dcr_rate_limit` (per IP per hour, 20), `allow_data_own` (off), and
+`dcr_max_clients` (1000), `dcr_rate_limit` (per IP per hour, 20), `allow_data_own` (off),
+`allow_admins` (off, D20), and
 `resource_servers` (`[{url, name}]`, URLs stored canonical — no credential, D15). https only,
 except `http` on loopback hosts for local development.
 
@@ -136,8 +139,13 @@ a day of grace if a refetch fails (not per `Cache-Control` — simpler, and enou
 revocation of either token ends every token of that grant but keeps the consent, while refresh
 reuse (D5) deletes the grant itself — consent included, so a racing request cannot survive it;
 codes and refresh tokens are spent atomically on first presentation (even a failed one), and
-`save_token` re-checks the grant after saving, so nothing outlives a revoked grant; DCR rate limits
-and garbage collection remain P6.
+`save_token` re-checks the grant after saving, so nothing outlives a revoked grant; every token
+issue also re-checks that the grant's resource is still registered and its scopes still offered,
+and answers `invalid_grant` if not (clients treat only that as "sign in again"); introspection
+reports a token for a no-longer-registered resource as inactive; each `/register` first deletes
+DCR clients that got no grant within 24 h (D13), so junk registrations cannot close DCR for good.
+DCR per-IP rate limits remain P6. Girder core refuses any repeated parameter, query or form
+(RFC 6749 §3.1); the request adapter relies on that, and a test pins it.
 Scopes: `core.data.write` implies `core.data.read`, `core.data.own` implies `core.data.write`
 (Girder checks scopes literally, so `expand_scopes` writes implied ones onto the token).
 
@@ -261,9 +269,8 @@ leaves every other OAuth redirect on the deployment open).
 
 ## Open items
 
-1. **Multiple MCP resource servers on one Girder.** The design supports it (audience per token,
-   D10/D15), but consent wording and grant listing must show which server a grant is for.
-   Decide in P2.
+1. ~~**Multiple MCP resource servers on one Girder.**~~ Decided in P2: supported (audience per
+   token, D10/D15); the consent page and the grant listing both name the resource server.
 2. **Step-up / scope expansion.** A client asking later for a scope it was not granted gets a new
    consent screen. The TS SDK (Inspector) does this; Anthropic documents nothing for claude.ai or
    Claude Code — P4 checks, and if they do not, adopters should request every scope a server's
@@ -280,17 +287,32 @@ leaves every other OAuth redirect on the deployment open).
 A review of P1–P2 found three token-lifecycle flaws, fixed the same day with regression tests in
 `tests/test_flow.py`: a code or refresh token that outlived its grant started a chain the user
 could not see or revoke; two racing refreshes could both succeed, forking the chain past reuse
-detection (D5); a failed PKCE exchange did not spend the code. Left for later:
+detection (D5); a failed PKCE exchange did not spend the code.
+
+A second round fixed, with tests in `tests/test_flow.py` and `test_registration.py`: removing a
+resource server did not stop its grants refreshing (S1); a withdrawn scope made refresh answer a
+Girder 400 instead of `invalid_grant` (S2); one cookie per request allowed a cookie bomb (S4, D14
+revised); 1000 anonymous registrations closed DCR permanently (S5); two first consents racing hit
+the unique index (now one upsert); `/token`, `/revoke`, `/register` and introspection did not
+require an issuer. Not issues: repeated parameters (S3) — Girder core refuses them on every
+endpoint; a repeated `state` at the OAuth callback fails in the OAuth plugin's own
+`_validateCsrfToken` before our hook runs (upstream, harmless).
+
+A third round, on plan/code drift: R5 fixed (the `Secure` flag now follows the issuer's scheme;
+test), R8 fixed (D19 revised to the code; unused `Client` properties deleted), D13 and
+`CLAUDE.md`'s packaging rule brought in line with what is built, open item 1 closed. R12
+decided: admins are refused by default (D20; test).
+
+Left for later:
 
 | # | item | fix | when |
 |---|---|---|---|
 | R4 | The consent and chooser pages lead with `client_name`, which the client chooses: any DCR registration or CIMD document on an attacker's domain can call itself "Claude". | Show the CIMD `client_id` host prominently next to the name; label DCR clients as unverified. | before P4 |
-| R5 | The D14 nonce cookie gets `Secure` only when CherryPy sees `https`; behind a TLS-terminating proxy it most likely does not (unconfirmed). | Decide from the issuer's scheme. | before P4 |
 | R6 | Unauthenticated work with no bound: a URL `client_id` on `/authorize`, `/token` or `/revoke` triggers a CIMD fetch (failures uncached); `TIMEOUT` is per socket operation, so a trickling server holds a worker for hours; every fetched URL leaves a permanent `McpClient`; every `/authorize` leaves a request, a cookie and a 6 h Girder `Token`. | A total fetch deadline and negative caching (before P4); caps/GC on the CIMD cache, per-IP limits (P6). | P4 / P6 |
-| R7 | `mcp_auth.dcr_rate_limit` can be set but is not enforced, so an admin may believe they are protected. | Enforce it in P6, or drop the setting until then. | P6 |
-| R8 | D19 says warn when *every* redirect URI is loopback; the code warns (and, per D7, always asks) when the *requested* one is. Stricter, but the decision text and the unused `Client.loopback_only` / `Client.is_cimd` disagree with it. | Revise D19; delete the unused properties. | next touch |
+| R7 | `mcp_auth.dcr_rate_limit` can be set but is not enforced, so an admin may believe they are protected. Garbage collection now keeps the cap from closing DCR for good, but a burst still closes it for up to 24 h. Per-IP needs the client IP: behind a proxy `remote.ip` is the proxy's, so the limit depends on trusting `X-Forwarded-For`. | Enforce it in P6 (with a trusted-proxy setting), or drop the setting until then. | P6 |
 | R9 | Disabling the plugin revokes nothing: live MCP tokens keep working against `/api/v1` directly (D10) until they expire (≤ access-token lifetime). | Say so in the adopter/admin docs. | P7 |
-| R10 | A repeated form field (`token=a&token=b`) reaches `hash_secret` as a list: a 500, not a 400. Not exploitable. | Reject non-string values in the request adapter. | P6 |
+| R13 | D14 falls to cookie tossing: anyone who can set a cookie for this host (a compromised sibling subdomain, or plain-http injection without HSTS) can plant a browser ID they also hold. The `__Host-` prefix would stop it but requires `Path=/` and `Secure`. | Consider `__Host-` with `Path=/` on https deployments; recommend HSTS in the README. | P6 |
+| R14 | `/token`, `/revoke` and `/register` send no CORS headers of their own (only the metadata document does), so the browser build of the Inspector likely cannot call them. Girder's CORS is deployment-wide and empty by default; setting `core.cors.allow_origin` would fix it but also sends `Access-Control-Allow-Credentials: true` for the whole API, so adopters should not be told to. Preflight `OPTIONS` is answered by Girder's `Resource.OPTIONS`, which reads the same setting. | Check against the browser Inspector; if needed, `Access-Control-Allow-Origin: *` without credentials on those three endpoints and an `OPTIONS` override on `McpAuth` (all three are credential-less, like the metadata). | before P4 |
 | R11 | Refresh reuse now also catches a benign double refresh by a buggy client, which then must re-consent. Inherent to D5. | Watch for it in P4; no change planned. | P4 |
 
 ## What shipped
@@ -302,7 +324,7 @@ Nothing released. Built so far:
   (`register_mcp_scope`, `mcp_scopes`, `expand_scopes`), `models.py`, `metadata.py`, `uri.py`.
 - P2 — `server.py` (authlib wiring: request adapter, client model, grants, revocation,
   registration, `iss`), `cimd.py` (SSRF-guarded fetch pinned to the vetted address, cache),
-  `flow.py` (pending request, nonce cookie, session user, OAuth state, callback hook), `rest.py`
+  `flow.py` (pending request, browser cookie, session user, OAuth state, callback hook), `rest.py`
   (`authorize`, `continue`, `consent`, `token`, `revoke`, `register`, `introspect`, `grants`),
   `pages.py` + `templates/` (Jinja2, autoescaped, CSP, no framing).
 

@@ -1,3 +1,4 @@
+import datetime
 import json
 
 import pytest
@@ -6,7 +7,7 @@ from girder.models.token import Token
 
 from girder_mcp_auth.settings import PluginSettings
 
-from .conftest import Browser, exchange, query
+from .conftest import RESOURCE, Browser, exchange, query, utcnow
 
 pytestmark = [pytest.mark.plugin('mcp_auth'), pytest.mark.usefixtures('enabled')]
 
@@ -72,3 +73,20 @@ def test_register_cap(server):
     Setting().set(PluginSettings.DCR_MAX_CLIENTS, 1)
     assert register(server, INSPECTOR).status_int == 201
     assert register(server, INSPECTOR).status_int == 503
+
+
+def test_unused_clients_are_collected(server, user):
+    """Anonymous registrations cannot close DCR for good by filling the cap (D13)."""
+    from girder_mcp_auth.models import McpClient, McpGrant
+
+    Setting().set(PluginSettings.DCR_MAX_CLIENTS, 2)
+    unused = register(server, INSPECTOR).json['client_id']
+    used = register(server, INSPECTOR).json['client_id']
+    McpGrant().save({'userId': user['_id'], 'clientId': used, 'resource': RESOURCE, 'scope': []})
+    assert register(server, INSPECTOR).status_int == 503
+
+    # A day later, the client that never got a grant is gone and registration reopens.
+    McpClient().update({}, {'$set': {'created': utcnow() - datetime.timedelta(days=2)}})
+    assert register(server, INSPECTOR).status_int == 201
+    assert McpClient().findOne({'clientId': unused}) is None
+    assert McpClient().findOne({'clientId': used}) is not None

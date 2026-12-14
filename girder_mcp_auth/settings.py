@@ -22,6 +22,8 @@ class PluginSettings:
     DCR_RATE_LIMIT = 'mcp_auth.dcr_rate_limit'
     #: Offer ``core.data.own`` (ACL changes) to MCP clients (mcp-auth D3).
     ALLOW_DATA_OWN = 'mcp_auth.allow_data_own'
+    #: Let site administrators connect MCP clients (mcp-auth D20).
+    ALLOW_ADMINS = 'mcp_auth.allow_admins'
     #: ``[{"url": ..., "name": ...}]``: the MCP servers tokens may be issued for (D15, D18).
     RESOURCE_SERVERS = 'mcp_auth.resource_servers'
 
@@ -71,6 +73,11 @@ def _defaultAllowDataOwn():
     return False
 
 
+@setting_utilities.default(PluginSettings.ALLOW_ADMINS)
+def _defaultAllowAdmins():
+    return False
+
+
 @setting_utilities.default(PluginSettings.RESOURCE_SERVERS)
 def _defaultResourceServers():
     return []
@@ -81,6 +88,7 @@ def _defaultResourceServers():
         PluginSettings.ENABLED,
         PluginSettings.DCR_ENABLED,
         PluginSettings.ALLOW_DATA_OWN,
+        PluginSettings.ALLOW_ADMINS,
     }
 )
 def _validateBoolean(doc):
@@ -189,6 +197,15 @@ def get_issuer():
         except ValueError:
             return None
     return None
+
+
+def admin_refused(user):
+    """True for a site administrator while ``mcp_auth.allow_admins`` is off (mcp-auth D20).
+
+    Girder's access checks pass admins through every ACL, so an admin's narrow token still
+    reaches every folder on the deployment.
+    """
+    return bool(user.get('admin')) and not Setting().get(PluginSettings.ALLOW_ADMINS)
 
 
 def api_url(issuer):

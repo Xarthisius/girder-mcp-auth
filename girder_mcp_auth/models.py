@@ -1,6 +1,6 @@
 """The plugin's collections. P1 declares them and their indexes; P2 adds behaviour.
 
-Secrets (authorization codes, refresh tokens, browser nonces) are stored only as hashes.
+Secrets (authorization codes, refresh tokens, browser IDs) are stored only as hashes.
 Short-lived documents carry an ``expires`` field with a TTL index; Mongo deletes them
 lazily (about every 60 s), so code that loads one checks ``expires`` itself.
 """
@@ -25,7 +25,7 @@ class McpClient(_McpModel):
 
 
 class McpAuthRequest(_McpModel):
-    """Pending authorizations: request parameters, browser-nonce hash (D14), then ``userId``."""
+    """Pending authorizations: request parameters, browser-ID hash (D14), then ``userId``."""
 
     def initialize(self):
         self.name = 'mcp_auth_request'

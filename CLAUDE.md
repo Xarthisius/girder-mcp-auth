@@ -6,7 +6,10 @@
 
 - **Ease of use and understanding come first.** Write code that a reader gets on first pass.
 - **Use a library when one does the job well**, instead of reinventing it. Adding a dependency
-  is fine; put it in the `plugin` extra, so `girder_mcp_auth.resource` stays light.
+  is fine. Deployments install plugins with a plain `pip install`, so anything the plugin needs
+  goes in the base `dependencies` (an extra crash-looped `deploy-dev`); only Girder itself is in
+  the `plugin` extra. Keep base dependencies light and Girder-free, since
+  `girder_mcp_auth.resource` installs them too.
 - **Less code is better than more code.** Leave out what the spec only suggests unless we need
   it, and remove code that no longer earns its place.
 - **Keep it simple.**

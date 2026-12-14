@@ -21,6 +21,8 @@ from .conftest import (
     Browser,
     body,
     exchange,
+    latest_request_id,
+    pkce,
     query,
     token_request,
 )
@@ -103,15 +105,15 @@ def test_login_link_completed_in_another_browser_is_refused(server, user, provid
     """D14: an attacker sends their sign-in link to a victim who is signed in at the provider."""
     attacker = Browser(server)
     providerUrl = attacker.authorize().headers['Location']
-    requestId = next(name for name in attacker.cookies if name.startswith('mcp_auth_'))[9:]
+    requestId = latest_request_id()
 
     victim = Browser(server)
     resp = victim.provider_callback(providerUrl, user['login'])
     assert '/mcp_auth/continue/' in resp.headers['Location']
     assert McpAuthRequest().findOne({'_id': requestId})['userId'] is None
-    assert victim.follow(resp).status_int == 403  # no nonce in the victim's browser
+    assert victim.follow(resp).status_int == 403  # not the browser that started it
 
-    # The attacker holds the nonce, but the request was poisoned.
+    # The attacker's browser started it, but the request was poisoned.
     assert attacker.get(f'/mcp_auth/consent/{requestId}').status_int == 403
     assert attacker.get(f'/mcp_auth/continue/{requestId}').status_int == 403
 
@@ -119,9 +121,30 @@ def test_login_link_completed_in_another_browser_is_refused(server, user, provid
 def test_state_format_is_the_oauth_plugins(server, provider):
     browser = Browser(server)
     state = browser.authorize().headers['Location'].split('state=')[1]
-    requestId = next(name for name in browser.cookies if name.startswith('mcp_auth_'))[9:]
+    requestId = latest_request_id()
     # The OAuth plugin's own parser accepts it and finds our continue URL.
     assert OAuth()._validateCsrfToken(state) == f'{API}/continue/{requestId}'
+
+
+def test_one_cookie_per_browser(server, user, provider):
+    """D14 without a cookie bomb: many sign-ins from one browser share one cookie, and each
+    still completes."""
+    Setting().set('oauth.providers_enabled', [])
+    browser = Browser(server)
+    requests = []
+    for _ in range(5):
+        browser.authorize()
+        requests.append(latest_request_id())
+    assert [name for name in browser.cookies if name.startswith('mcp_auth')] == ['mcp_auth_browser']
+    browser.cookies['girderToken'] = Token().createToken(user)['_id']
+    for requestId in requests:
+        assert '/consent/' in browser.get(f'/mcp_auth/continue/{requestId}').headers['Location']
+
+
+def test_browser_cookie_is_secure_on_an_https_issuer(server, provider):
+    """The test server speaks plain http, like Girder behind a TLS-terminating proxy."""
+    morsel = Browser(server).authorize().cookie['mcp_auth_browser']
+    assert morsel['secure'] and morsel['httponly'] and morsel['samesite'] == 'Lax'
 
 
 def test_chooser_with_several_providers(server, user, provider):
@@ -139,7 +162,7 @@ def test_password_user_continues_with_session(server, user, provider):
     browser = Browser(server)
     page = browser.authorize()
     assert 'No sign-in provider' in body(page)
-    requestId = next(name for name in browser.cookies if name.startswith('mcp_auth_'))[9:]
+    requestId = latest_request_id()
     assert browser.get(f'/mcp_auth/continue/{requestId}').status_int == 403
     browser.cookies['girderToken'] = Token().createToken(user)['_id']
     assert '/consent/' in browser.get(f'/mcp_auth/continue/{requestId}').headers['Location']
@@ -342,6 +365,26 @@ def test_disabled_user_cannot_refresh(server, user, provider):
     assert McpGrant().find().count() == 0  # D16: the grant is revoked
 
 
+def test_admins_are_refused_unless_allowed(server, admin, provider):
+    """D20: an admin's token reaches every folder on the site, whatever its scopes."""
+    browser = Browser(server, {'girderToken': Token().createToken(admin)['_id']})
+    params = query(browser.follow(browser.authorize()))
+    assert params['error'] == 'access_denied'
+    assert 'Administrators' in params['error_description']
+    assert McpGrant().find().count() == 0
+
+    Setting().set(PluginSettings.ALLOW_ADMINS, True)
+    tokens = issue_tokens(server, admin)
+    access = tokens['access_token']
+    assert server.request('/mcp_auth/introspect', token=access).json['active'] is True
+
+    # Turning it off again ends existing connections.
+    Setting().set(PluginSettings.ALLOW_ADMINS, False)
+    assert server.request('/mcp_auth/introspect', token=access).json == {'active': False}
+    assert refresh(server, tokens['refresh_token']).json['error'] == 'invalid_grant'
+    assert McpGrant().find().count() == 0
+
+
 def test_refresh_lifetime_is_capped(server, user, provider):
     from girder_mcp_auth.server import hash_secret
 
@@ -393,9 +436,71 @@ def test_removing_a_user_removes_their_grants(server, user, provider):
 def test_provider_error_redirects_to_client(server, user, provider):
     browser = Browser(server)
     browser.authorize()
-    requestId = next(name for name in browser.cookies if name.startswith('mcp_auth_'))[9:]
+    requestId = latest_request_id()
     resp = browser.get(f'/mcp_auth/continue/{requestId}', {'error': 'Account disabled.'})
     assert query(resp)['error'] == 'access_denied'
+
+
+def test_repeated_parameters_are_refused(server, user, provider):
+    """RFC 6749 §3.1, which Girder core enforces on every endpoint; pinned because the request
+    adapter relies on it to read one value per parameter."""
+    _, challenge = pkce()
+    params = [
+        ('response_type', 'code'),
+        ('client_id', CLI_CLIENT),
+        ('redirect_uri', CLI_REDIRECT),
+        ('state', 'xyz'),
+        ('scope', 'core.data.read'),
+        ('code_challenge', challenge),
+        ('code_challenge_method', 'S256'),
+        ('resource', RESOURCE),
+        ('client_id', WEB_CLIENT),
+    ]
+    resp = Browser(server).get('/mcp_auth/authorize', params)
+    assert resp.status_int == 400
+    assert 'Location' not in resp.headers  # the redirect URI cannot be trusted yet
+
+    tokens = issue_tokens(server, user)
+    for endpoint, form in [
+        ('revoke', [('token', tokens['access_token']), ('token', 'other')]),
+        ('token', [('grant_type', 'refresh_token')] + [('refresh_token', 'a')] * 2),
+    ]:
+        resp = server.request(
+            f'/mcp_auth/{endpoint}', method='POST', params=[*form, ('client_id', CLI_CLIENT)]
+        )
+        assert resp.status_int == 400
+        assert 'multiple times' in resp.json['message']
+    assert Token().findOne({'_id': tokens['access_token']}) is not None
+
+
+def test_removed_resource_server_stops_its_tokens(server, user, provider):
+    tokens = issue_tokens(server, user)
+    Setting().set(
+        PluginSettings.RESOURCE_SERVERS, [{'url': 'https://other.example/mcp', 'name': 'Other'}]
+    )
+    access = tokens['access_token']
+    assert server.request('/mcp_auth/introspect', token=access).json == {'active': False}
+    assert refresh(server, tokens['refresh_token']).json['error'] == 'invalid_grant'
+
+
+def test_withdrawn_scope_makes_refresh_sign_in_again(server, user, provider):
+    """Clients treat only invalid_grant as "sign in again"; a Girder 400 would strand them."""
+    Setting().set(PluginSettings.ALLOW_DATA_OWN, True)
+    browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
+    redirect = browser.login_and_consent(user['login'], scope='core.data.own')
+    tokens = exchange(server, browser, redirect).json
+    Setting().set(PluginSettings.ALLOW_DATA_OWN, False)
+    assert refresh(server, tokens['refresh_token']).json['error'] == 'invalid_grant'
+
+
+def test_endpoints_off_without_an_issuer(server, user, make_mcp_token):
+    Setting().set(PluginSettings.ISSUER, '')
+    token = make_mcp_token(user)
+    assert server.request('/mcp_auth/introspect', token=token['_id']).json == {'active': False}
+    assert token_request(server, grant_type='refresh_token').status_int == 404
+    assert (
+        server.request('/mcp_auth/revoke', method='POST', params={'token': 'x'}).status_int == 404
+    )
 
 
 def test_flow_endpoints_404_when_disabled(server):
