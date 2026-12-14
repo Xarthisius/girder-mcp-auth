@@ -23,3 +23,8 @@ python -m venv .venv && .venv/bin/pip install -e '.[test]'
 ```
 
 The package root (`girder_mcp_auth/__init__.py`) must not import Girder; a test enforces it.
+
+## Changes
+
+Never commit to `main`. Each change goes on its own branch off an up-to-date `main` and lands
+through a pull request; CI (`.github/workflows/build-test.yaml`) must pass on it.
