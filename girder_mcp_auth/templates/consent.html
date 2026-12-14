@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block body %}
   <p>
-    <strong>{{ client.name }}</strong> is asking to act as <strong>{{ user.login }}</strong>
+    {% include "client.html" %} is asking to act as <strong>{{ user.login }}</strong>
     through <strong>{{ resource_name }}</strong>.
   </p>
 

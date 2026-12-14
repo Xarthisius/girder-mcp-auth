@@ -151,7 +151,7 @@ class McpAuth(Resource):
         return pages.render(
             'chooser.html',
             'Sign in',
-            client_name=grant.client.name,
+            client=grant.client,
             providers=links,
             session_url=flow.continue_url(doc['_id']),
         )

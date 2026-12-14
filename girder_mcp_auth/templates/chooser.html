@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block body %}
-  <p><strong>{{ client_name }}</strong> wants to connect to your account. Sign in first.</p>
+  <p>{% include "client.html" %} wants to connect to your account. Sign in first.</p>
   <div class="box">
     {% for name, url in providers %}
       <p><a class="button" href="{{ url }}">Sign in with {{ name }}</a></p>

@@ -1,7 +1,12 @@
 import datetime
+import json
 import socket
+import ssl
+import threading
+import time
 
 import pytest
+import trustme
 
 from girder_mcp_auth import cimd
 
@@ -55,6 +60,89 @@ def test_non_public_addresses_are_refused(monkeypatch, address):
 def test_plain_http_is_refused():
     with pytest.raises(cimd.CimdError, match='https'):
         cimd.fetch_document('http://client.example/meta')
+
+
+@pytest.fixture
+def tls_server(monkeypatch):
+    """A local https server with a certificate for client.example, reached through the
+    vetted-address pin. Yields its URL and a script: ``(bytes, delay)`` pairs it sends once a
+    request arrives."""
+    ca = trustme.CA()
+    server_ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    ca.issue_cert('client.example').configure_cert(server_ctx)
+    client_ctx = ssl.create_default_context()
+    ca.configure_trust(client_ctx)
+    monkeypatch.setattr(cimd, 'VERIFY', client_ctx)
+    monkeypatch.setattr(cimd, '_vetted_address', lambda host, port: '127.0.0.1')
+
+    listener = socket.create_server(('127.0.0.1', 0))
+    script = []
+
+    def serve():
+        conn, _ = listener.accept()
+        try:
+            with server_ctx.wrap_socket(conn, server_side=True) as tls:
+                request = b''
+                while b'\r\n\r\n' not in request:
+                    request += tls.recv(4096)
+                for data, delay in script:
+                    time.sleep(delay)
+                    tls.sendall(data)
+        except OSError:
+            pass  # the client gave up or refused the certificate
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield f'https://client.example:{listener.getsockname()[1]}/meta', script
+    listener.close()
+
+
+def response(body, status='200 OK', length=None):
+    length = len(body) if length is None else length
+    head = f'HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n'
+    return head.encode() + body
+
+
+def test_fetch_over_the_pinned_connection(tls_server):
+    url, script = tls_server
+    doc = {**CIMD_DOCS[URL], 'client_id': url}
+    script.append((response(json.dumps(doc).encode()), 0))
+    assert cimd.fetch_document(url) == doc
+
+
+def test_certificate_is_checked_for_the_urls_host(tls_server):
+    url, _ = tls_server
+    with pytest.raises(cimd.CimdError, match='failed'):
+        cimd.fetch_document(url.replace('client.example', 'other.example'))
+
+
+@pytest.mark.parametrize(
+    ('answer', 'error'),
+    [
+        (
+            b'HTTP/1.1 302 Found\r\nLocation: https://10.0.0.1/\r\nContent-Length: 0\r\n\r\n',
+            'HTTP 302',
+        ),
+        (response(b' ' * (cimd.MAX_BYTES + 1)), 'too large'),
+        (response(b'<html>'), 'not JSON'),
+    ],
+)
+def test_bad_answers(tls_server, answer, error):
+    url, script = tls_server
+    script.append((answer, 0))
+    with pytest.raises(cimd.CimdError, match=error):
+        cimd.fetch_document(url)
+
+
+def test_a_trickling_server_hits_the_deadline(tls_server, monkeypatch):
+    """R6: every byte arrives well within any per-read timeout, yet the fetch as a whole ends."""
+    monkeypatch.setattr(cimd, 'TIMEOUT', 0.5)
+    url, script = tls_server
+    script.append((response(b'', length=1000), 0))
+    script.extend([(b' ', 0.1)] * 100)
+    start = time.monotonic()
+    with pytest.raises(cimd.CimdError, match='timed out'):
+        cimd.fetch_document(url)
+    assert time.monotonic() - start < 2
 
 
 @pytest.mark.plugin('mcp_auth')

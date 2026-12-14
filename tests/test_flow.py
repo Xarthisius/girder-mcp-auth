@@ -147,6 +147,22 @@ def test_browser_cookie_is_secure_on_an_https_issuer(server, provider):
     assert morsel['secure'] and morsel['httponly'] and morsel['samesite'] == 'Lax'
 
 
+def test_client_name_never_stands_alone(server, user, cimd):
+    """R4: a CIMD client may call itself anything; the page shows whose domain vouches for it."""
+    spoof = 'https://evil.example/meta'
+    cimd[spoof] = {
+        'client_id': spoof,
+        'client_name': 'Claude',
+        'redirect_uris': ['https://evil.example/cb'],
+        'token_endpoint_auth_method': 'none',
+    }
+    browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
+    html = body(browser.follow(browser.authorize(client=spoof, redirect='https://evil.example/cb')))
+    assert '<strong>Claude</strong>' in html
+    assert 'from <strong>evil.example</strong>' in html
+    assert 'unverified' not in html
+
+
 def test_chooser_with_several_providers(server, user, provider):
     Setting().set('oauth.providers_enabled', ['fake', 'google'])
     Setting().set('oauth.google_client_id', 'g')

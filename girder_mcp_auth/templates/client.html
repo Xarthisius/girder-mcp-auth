@@ -1,0 +1,6 @@
+{# The client's own name never stands alone: anyone can call their client "Claude". #}
+<strong>{{ client.name }}</strong>
+{%- if client.host %}
+  {%- if client.host != client.name %} <span class="muted">from <strong>{{ client.host }}</strong></span>{% endif %}
+{%- else %} <span class="tag" title="This client registered itself; nothing checks its name.">unverified</span>
+{%- endif %}

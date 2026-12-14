@@ -7,7 +7,7 @@ from girder.models.token import Token
 
 from girder_mcp_auth.settings import PluginSettings
 
-from .conftest import RESOURCE, Browser, exchange, query, utcnow
+from .conftest import RESOURCE, Browser, body, exchange, query, utcnow
 
 pytestmark = [pytest.mark.plugin('mcp_auth'), pytest.mark.usefixtures('enabled')]
 
@@ -33,6 +33,14 @@ def test_register_and_sign_in(server, user):
     assert resp.status_int == 201, resp.json
     clientId = resp.json['client_id']
     assert not resp.json.get('client_secret')
+
+    browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
+    page = browser.follow(
+        browser.authorize(
+            client=clientId, redirect='http://localhost:6274/oauth/callback', resource=None
+        )
+    )
+    assert 'MCP Inspector</strong> <span class="tag"' in body(page)  # R4: nothing vouches for it
 
     browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
     # One registered resource server: omitting resource is allowed (D18).

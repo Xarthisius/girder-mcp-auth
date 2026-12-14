@@ -2,22 +2,28 @@
 
 A URL ``client_id`` makes this server fetch an attacker-chosen URL, so the fetch is guarded:
 https only, every resolved address must be globally routable, the connection goes to the vetted
-address (no second DNS lookup), no redirects, a short timeout and a size cap.
+address (no second DNS lookup), no redirects, no proxies, a size cap, and one deadline for the
+whole fetch.
 """
 
+import asyncio
 import datetime
-import http.client
 import ipaddress
 import json
 import socket
-import ssl
 from urllib.parse import urlsplit
+
+import httpx
 
 from .models import McpClient
 from .uri import is_secure_or_loopback
 
+#: Seconds for the whole fetch, connect to last byte. A per-read timeout is not enough: a server
+#: trickling a byte at a time would hold a Girder worker for hours.
 TIMEOUT = 5
 MAX_BYTES = 64 * 1024
+#: Certificate verification; tests swap in their own CA.
+VERIFY = True
 CACHE_FOR = datetime.timedelta(hours=1)
 #: A stale document still serves this long when a refetch fails.
 STALE_GRACE = datetime.timedelta(days=1)
@@ -44,16 +50,28 @@ def _vetted_address(host, port):
     return min(addresses)
 
 
-class _PinnedHTTPSConnection(http.client.HTTPSConnection):
-    """Connects to a pre-resolved address while verifying the certificate for ``host``."""
-
-    def __init__(self, host, address, port, **kwargs):
-        super().__init__(host, port, context=ssl.create_default_context(), **kwargs)
-        self._address = address
-
-    def connect(self):
-        sock = socket.create_connection((self._address, self.port), self.timeout)
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+async def _get(url, address):
+    """GET ``url`` from the vetted ``address``. TLS still checks the certificate against the
+    URL's host (SNI), so the pinned connection cannot be pointed elsewhere."""
+    url = httpx.URL(url)
+    headers = {'Host': url.netloc.decode(), 'Accept': 'application/json'}
+    async with (
+        httpx.AsyncClient(verify=VERIFY, trust_env=False) as client,
+        client.stream(
+            'GET',
+            url.copy_with(host=address),
+            headers=headers,
+            extensions={'sni_hostname': url.host},
+        ) as resp,
+    ):
+        if resp.status_code != 200:
+            raise CimdError('Client metadata fetch returned HTTP %d' % resp.status_code)
+        body = b''
+        async for chunk in resp.aiter_bytes():
+            body += chunk
+            if len(body) > MAX_BYTES:
+                raise CimdError('Client metadata document is too large')
+        return body
 
 
 def fetch_document(url):
@@ -61,22 +79,14 @@ def fetch_document(url):
     parts = urlsplit(url)
     if parts.scheme != 'https' or not parts.hostname:
         raise CimdError('Client metadata must be served over https')
-    port = parts.port or 443
-    address = _vetted_address(parts.hostname, port)
-    conn = _PinnedHTTPSConnection(parts.hostname, address, port, timeout=TIMEOUT)
-    path = parts.path + ('?' + parts.query if parts.query else '')
+    address = _vetted_address(parts.hostname, parts.port or 443)
     try:
-        conn.request('GET', path, headers={'Accept': 'application/json'})
-        resp = conn.getresponse()
-        if resp.status != 200:
-            raise CimdError('Client metadata fetch returned HTTP %d' % resp.status)
-        body = resp.read(MAX_BYTES + 1)
-    except (OSError, http.client.HTTPException) as e:
+        # Girder runs each request on its own thread, with no event loop of its own.
+        body = asyncio.run(asyncio.wait_for(_get(url, address), TIMEOUT))
+    except asyncio.TimeoutError:
+        raise CimdError('Client metadata fetch timed out') from None
+    except httpx.HTTPError as e:
         raise CimdError('Client metadata fetch failed: %s' % e) from None
-    finally:
-        conn.close()
-    if len(body) > MAX_BYTES:
-        raise CimdError('Client metadata document is too large')
     try:
         return json.loads(body)
     except ValueError:
