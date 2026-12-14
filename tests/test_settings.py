@@ -33,11 +33,17 @@ def test_issuer_from_server_root(server):
         'girder.example.org',
         'https://girder.example.org/api',
         'http://girder.example.org',
+        'https://user@girder.example.org',
     ],
 )
 def test_issuer_rejects(server, value):
     with pytest.raises(ValidationException):
         Setting().set(PluginSettings.ISSUER, value)
+
+
+def test_issuer_is_stored_canonical(server):
+    Setting().set(PluginSettings.ISSUER, 'https://Girder.Example.org:443/')
+    assert get_issuer() == 'https://girder.example.org'
 
 
 def test_issuer_allows_loopback_http(server):

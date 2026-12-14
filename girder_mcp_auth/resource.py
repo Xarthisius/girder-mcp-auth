@@ -7,6 +7,7 @@ token verifier and a Girder client acting as the caller.
 """
 
 import hashlib
+import logging
 
 import httpx2
 from cachetools import TTLCache
@@ -15,6 +16,10 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
+
+from .uri import canonical_origin
+
+logger = logging.getLogger(__name__)
 
 #: Seconds a positive introspection answer is reused, so not every tool call is a Girder round
 #: trip. The trade: a revoked token keeps working here this long (mcp-auth D15).
@@ -34,17 +39,28 @@ class IntrospectionVerifier:
         self._cache = TTLCache(maxsize=10_000, ttl=CACHE_SECONDS)
 
     async def verify_token(self, token):
+        # Girder tokens are ASCII; anything else is not one, and would not fit in a header.
+        if not token.isascii():
+            return None
         key = hashlib.sha256(token.encode()).hexdigest()
-        if key in self._cache:
-            return self._cache[key]
+        if access := self._cache.get(key):
+            return access
         # Girder reads tokens from Girder-Token, never Authorization (mcp-auth D9).
         async with httpx2.AsyncClient() as client:
             resp = await client.get(self.url, headers={'Girder-Token': token})
-        resp.raise_for_status()  # Girder unreachable is an outage, not a bad token
+        if resp.is_client_error:
+            # Girder (or a proxy) refused the request, e.g. a token too long for a header.
+            logger.warning(
+                'Introspection answered HTTP %d; treating the token as invalid', resp.status_code
+            )
+            return None
+        # Girder down or failing is an outage, not a bad token: let it show as one, so clients
+        # do not throw away valid tokens and sign users in again.
+        resp.raise_for_status()
         info = resp.json()
         if not info['active'] or info['iss'] != self.issuer:
             return None
-        self._cache[key] = AccessToken(
+        self._cache[key] = access = AccessToken(
             token=token,
             client_id=info['client_id'],
             scopes=info['scope'].split(),
@@ -53,29 +69,31 @@ class IntrospectionVerifier:
             subject=info['sub'],
             claims={'iss': info['iss']},
         )
-        return self._cache[key]
+        return access
 
 
 class GirderMCPServer(MCPServer):
     """An ``MCPServer`` whose callers are users of one Girder.
 
-    :param girder_url: the Girder's origin, which is also its issuer (mcp-auth D17).
+    :param girder_url: the Girder's URL, with the path it is served under if any. Its origin is
+        the issuer (mcp-auth D17), compared in canonical form; its API is ``{girder_url}/api/v1``.
     :param resource_url: this MCP endpoint's URL exactly as users enter it; it must be one of the
         Girder's ``mcp_auth.resource_servers``.
     :param scopes: every scope the tools need. Clients request them all at sign-in, and a token
         missing one is answered ``403 insufficient_scope``.
-    :param api_url: where this server reaches Girder's API, when not at ``girder_url`` — for
-        example in-cluster (``http://girder:8080/api/v1``), skipping the public proxy.
+    :param api_url: where this server reaches Girder's API, when not ``{girder_url}/api/v1`` —
+        for example in-cluster (``http://girder:8080/api/v1``), skipping the public proxy.
     """
 
     def __init__(self, name, *, girder_url, resource_url, scopes, api_url=None, **kwargs):
-        self.girder_url = girder_url.rstrip('/')
-        self.api_url = (api_url or f'{self.girder_url}/api/v1').rstrip('/')
+        self.issuer = canonical_origin(girder_url)
+        self.api_url = (api_url or f'{girder_url.rstrip("/")}/api/v1').rstrip('/')
         super().__init__(
             name,
-            token_verifier=IntrospectionVerifier(self.girder_url, self.api_url),
+            token_verifier=IntrospectionVerifier(self.issuer, self.api_url),
             auth=AuthSettings(
-                issuer_url=self.girder_url,
+                # Exactly the plugin's issuer: clients compare the two as strings (RFC 8414).
+                issuer_url=self.issuer,
                 resource_server_url=resource_url,
                 required_scopes=list(scopes),
                 validate_token_resource=True,

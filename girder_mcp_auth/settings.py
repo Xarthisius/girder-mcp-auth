@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit
+
 from girder.exceptions import ValidationException
 from girder.models.setting import Setting
 from girder.settings import SettingKey
@@ -112,7 +114,8 @@ def _validateIssuer(doc):
             origin = canonical_origin(value)
         except ValueError:
             raise ValidationException('Issuer must be an absolute URL.', 'value') from None
-        if canonical_resource(value) != origin:
+        parts = urlsplit(value)
+        if parts.path.strip('/') or parts.query or parts.fragment or parts.username:
             raise ValidationException(
                 'Issuer must be a bare origin (scheme://host[:port]) with no path.', 'value'
             )

@@ -33,8 +33,22 @@ def test_canonical_resource_rejects(url):
         canonical_resource(url)
 
 
-def test_canonical_origin():
-    assert canonical_origin('https://Girder.Example.org/api/v1') == 'https://girder.example.org'
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://Girder.Example.org/api/v1',
+        'https://girder.example.org:443',
+        'https://user:pw@girder.example.org/',
+        'HTTPS://girder.example.org',
+    ],
+)
+def test_canonical_origin(url):
+    assert canonical_origin(url) == 'https://girder.example.org'
+
+
+def test_canonical_origin_keeps_other_ports():
+    assert canonical_origin('http://Localhost:8080/x') == 'http://localhost:8080'
+    assert canonical_origin('http://[::1]:80/') == 'http://[::1]'
 
 
 @pytest.mark.parametrize(

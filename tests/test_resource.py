@@ -23,6 +23,8 @@ from .conftest import Browser, exchange
 pytestmark = pytest.mark.plugin('mcp_auth')
 
 SCOPES = ['core.user_info.read']
+#: Another MCP server on the same Girder: its tokens are live, but not for ours (D10).
+OTHER = 'https://other.example.org/mcp'
 
 
 def free_port():
@@ -37,7 +39,10 @@ def girder(boundServer):
     origin = f'http://127.0.0.1:{boundServer.boundPort}'
     mcpUrl = f'http://127.0.0.1:{free_port()}/mcp'
     Setting().set(PluginSettings.ISSUER, origin)
-    Setting().set(PluginSettings.RESOURCE_SERVERS, [{'url': mcpUrl, 'name': 'Test MCP'}])
+    Setting().set(
+        PluginSettings.RESOURCE_SERVERS,
+        [{'url': mcpUrl, 'name': 'Test MCP'}, {'url': OTHER, 'name': 'Other MCP'}],
+    )
     Setting().set(PluginSettings.ENABLED, True)
     return origin, mcpUrl
 
@@ -105,6 +110,37 @@ def test_verifier_checks_the_issuer(girder, user, make_mcp_token):
     assert asyncio.run(impostor.verify_token(token['_id'])) is None
 
 
+def test_verifier_refused_by_girder(girder, user, make_mcp_token):
+    """A 4xx is about the request, so the token is invalid: a 401, not a 500."""
+    origin, mcpUrl = girder
+    token = make_mcp_token(user, scope=SCOPES, resource=mcpUrl)
+    verifier = IntrospectionVerifier(origin, f'{origin}/api/v1/no-such-route')
+    assert asyncio.run(verifier.verify_token(token['_id'])) is None
+
+
+@pytest.mark.parametrize('spelling', ['{origin}/', 'HTTP://{host}'])
+def test_issuer_spellings(girder, user, make_mcp_token, spelling):
+    """Any spelling of the Girder's origin names the plugin's canonical issuer (default ports and
+    credentials: tests/test_uri.py)."""
+    origin, mcpUrl = girder
+    url = spelling.format(origin=origin, host=origin.split('://')[1])
+    token = make_mcp_token(user, scope=SCOPES, resource=mcpUrl)
+    mcp = GirderMCPServer('Test', girder_url=url, resource_url=mcpUrl, scopes=SCOPES)
+    assert mcp.issuer == origin
+    assert asyncio.run(mcp._token_verifier.verify_token(token['_id'])) is not None
+
+
+def test_girder_under_a_path():
+    mcp = GirderMCPServer(
+        'Test',
+        girder_url='https://Example.org/girder/',
+        resource_url='https://mcp.example.org/mcp',
+        scopes=SCOPES,
+    )
+    assert mcp.issuer == 'https://example.org'  # D17: the issuer is the bare origin
+    assert mcp.api_url == 'https://Example.org/girder/api/v1'
+
+
 def test_api_reached_apart_from_the_issuer(girder, user, make_mcp_token):
     """In a cluster the issuer is the public origin, while the API is reached in-cluster."""
     origin, mcpUrl = girder
@@ -140,7 +176,7 @@ def test_protected_resource_metadata(mcp_server, girder):
     ('token_args', 'status'),
     [
         (None, 401),  # no token
-        ({'resource': 'https://other.example/mcp'}, 401),  # issued for another server (D10)
+        ({'resource': OTHER}, 401),  # live, but issued for another server (D10)
         ({'scope': ['core.data.read']}, 403),  # lacks a scope the server needs: step-up
     ],
 )
@@ -154,6 +190,14 @@ def test_refusals(mcp_server, user, make_mcp_token, token_args, status):
     )
     assert resp.status_code == status
     assert 'resource_metadata="' in resp.headers['WWW-Authenticate']
+
+
+def test_malformed_token_is_a_401(mcp_server):
+    headers = {'Authorization': 'Bearer tök'.encode('latin-1'), 'Accept': 'application/json'}
+    resp = httpx2.post(
+        mcp_server, json={'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}, headers=headers
+    )
+    assert resp.status_code == 401
 
 
 @pytest.mark.usefixtures('cimd')

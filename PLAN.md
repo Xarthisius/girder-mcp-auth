@@ -162,8 +162,11 @@ leaves every other OAuth redirect on the deployment open).
 `girder_mcp_auth.resource` (the `resource` extra) — **not** Girder. The `mcp` SDK (2.3) already
 does most of a resource server; the module adds what is Girder-specific, about 90 lines:
 
-- `GirderMCPServer(name, *, girder_url, resource_url, scopes)`, an `MCPServer` wired to the
-  verifier below with `AuthSettings(issuer_url=girder_url, resource_server_url=resource_url,
+- `GirderMCPServer(name, *, girder_url, resource_url, scopes, api_url=None)`, an `MCPServer`
+  wired to the verifier below. `girder_url` may carry the path Girder is served under: the issuer
+  is its canonical origin (`uri.canonical_origin`: lowercase, no credentials, no default port —
+  the same function that produces the plugin's issuer, D17), the API defaults to
+  `{girder_url}/api/v1`, and `api_url` overrides that (e.g. in-cluster). `AuthSettings(issuer_url=issuer, resource_server_url=resource_url,
   required_scopes=scopes, validate_token_resource=True)`. From that the SDK serves
   `/.well-known/oauth-protected-resource/<mcp path>` (RFC 9728) with exactly one entry in
   `authorization_servers` (claude.ai reads only the first) and `scopes_supported` = `scopes`;
@@ -173,7 +176,9 @@ does most of a resource server; the module adds what is Girder-specific, about 9
 - `IntrospectionVerifier`: the SDK's `TokenVerifier`, backed by self-introspection (D15) and
   checking `iss`, with a positive cache (`cachetools.TTLCache`, 60 s, keyed by token hash) so
   every tool call is not a Girder round-trip. A revoked token therefore lives at most that long —
-  an explicit, documented trade. Girder unreachable is an error, not "inactive".
+  an explicit, documented trade. A non-ASCII token or a Girder `4xx` is an invalid token (`401`);
+  Girder down (`5xx`, no connection, a non-JSON answer) is an error, not "inactive", so clients do
+  not discard valid tokens during an outage.
 - `GirderMCPServer.girder()`: a `girder_client.GirderClient` acting as the current tool's caller
   (token set as `Girder-Token`, D9). The SDK runs sync tools on a worker thread, so the
   synchronous client is fine there.

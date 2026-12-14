@@ -22,12 +22,19 @@ def canonical_resource(url):
     return f'{parts.scheme.lower()}://{netloc}{parts.path.rstrip("/")}'
 
 
+DEFAULT_PORTS = {'http': 80, 'https': 443}
+
+
 def canonical_origin(url):
-    """Return ``scheme://host[:port]`` of an absolute http(s) URL, lowercased."""
+    """Return ``scheme://host[:port]`` of an absolute http(s) URL: lowercased, without
+    credentials, path or a default port, so every spelling of one origin compares equal."""
     parts = urlsplit(url.strip())
-    if parts.scheme.lower() not in ('http', 'https') or not parts.hostname:
+    scheme = parts.scheme.lower()
+    if scheme not in DEFAULT_PORTS or not parts.hostname:
         raise ValueError(f'Not an absolute http(s) URL: {url!r}')
-    return f'{parts.scheme.lower()}://{parts.netloc.lower()}'
+    host = f'[{parts.hostname}]' if ':' in parts.hostname else parts.hostname
+    port = '' if parts.port in (None, DEFAULT_PORTS[scheme]) else f':{parts.port}'
+    return f'{scheme}://{host}{port}'
 
 
 def is_secure_or_loopback(url):
