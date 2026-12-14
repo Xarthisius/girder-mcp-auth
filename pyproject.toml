@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=64", "setuptools-scm>=8"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "girder-mcp-auth"
+dynamic = ["version"]
+description = "Girder as an OAuth 2.1 authorization server for MCP clients, and a resource-server library for MCP servers built on it."
+readme = "PLAN.md"
+requires-python = ">=3.10"
+# The base install stays free of Girder so that MCP servers can install
+# girder_mcp_auth.resource on its own; the plugin's dependencies are an extra.
+dependencies = []
+
+[project.optional-dependencies]
+plugin = [
+  "girder>=5.0.25",
+  "girder-oauth>=5.0.25",
+  "authlib>=1.9.11,<2",
+]
+test = [
+  "girder-mcp-auth[plugin]",
+  "pytest",
+  "pytest-cov",
+  "pytest-girder>=5.0.25",
+]
+
+[project.entry-points."girder.plugin"]
+mcp_auth = "girder_mcp_auth.plugin:McpAuthPlugin"
+
+[tool.setuptools.packages.find]
+include = ["girder_mcp_auth*"]
+
+[tool.setuptools_scm]
+fallback_version = "0.0.0"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["spikes"]
+
+[tool.ruff.lint]
+extend-select = ["B", "I", "UP", "S"]
+# S101: asserts in tests; S105: setting keys named *_TOKEN_*; UP031: Girder's %-format idiom.
+ignore = ["S101", "S105", "UP031"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S603"]
+
+[tool.ruff.format]
+quote-style = "single"

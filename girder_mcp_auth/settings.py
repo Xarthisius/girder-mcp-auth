@@ -1,0 +1,196 @@
+from girder.exceptions import ValidationException
+from girder.models.setting import Setting
+from girder.settings import SettingKey
+from girder.utility import setting_utilities
+
+from .uri import canonical_origin, canonical_resource, is_secure_or_loopback
+
+
+class PluginSettings:
+    ENABLED = 'mcp_auth.enabled'
+    #: Overrides the issuer derived from ``core.server_root``; a bare origin.
+    ISSUER = 'mcp_auth.issuer'
+    #: Seconds (mcp-auth D5).
+    ACCESS_TOKEN_LIFETIME = 'mcp_auth.access_token_lifetime'
+    #: Days; each refresh extends the grant by this much ...
+    REFRESH_TOKEN_LIFETIME = 'mcp_auth.refresh_token_lifetime'
+    #: ... up to this many days after the grant was first issued.
+    REFRESH_TOKEN_MAX_LIFETIME = 'mcp_auth.refresh_token_max_lifetime'
+    DCR_ENABLED = 'mcp_auth.dcr_enabled'
+    DCR_MAX_CLIENTS = 'mcp_auth.dcr_max_clients'
+    #: Registrations per client IP per hour.
+    DCR_RATE_LIMIT = 'mcp_auth.dcr_rate_limit'
+    #: Offer ``core.data.own`` (ACL changes) to MCP clients (mcp-auth D3).
+    ALLOW_DATA_OWN = 'mcp_auth.allow_data_own'
+    #: ``[{"url": ..., "name": ...}]``: the MCP servers tokens may be issued for (D15, D18).
+    RESOURCE_SERVERS = 'mcp_auth.resource_servers'
+
+
+@setting_utilities.default(PluginSettings.ENABLED)
+def _defaultEnabled():
+    return False
+
+
+@setting_utilities.default(PluginSettings.ISSUER)
+def _defaultIssuer():
+    return ''
+
+
+@setting_utilities.default(PluginSettings.ACCESS_TOKEN_LIFETIME)
+def _defaultAccessTokenLifetime():
+    return 3600
+
+
+@setting_utilities.default(PluginSettings.REFRESH_TOKEN_LIFETIME)
+def _defaultRefreshTokenLifetime():
+    return 30
+
+
+@setting_utilities.default(PluginSettings.REFRESH_TOKEN_MAX_LIFETIME)
+def _defaultRefreshTokenMaxLifetime():
+    return 90
+
+
+@setting_utilities.default(PluginSettings.DCR_ENABLED)
+def _defaultDcrEnabled():
+    return True
+
+
+@setting_utilities.default(PluginSettings.DCR_MAX_CLIENTS)
+def _defaultDcrMaxClients():
+    return 1000
+
+
+@setting_utilities.default(PluginSettings.DCR_RATE_LIMIT)
+def _defaultDcrRateLimit():
+    return 20
+
+
+@setting_utilities.default(PluginSettings.ALLOW_DATA_OWN)
+def _defaultAllowDataOwn():
+    return False
+
+
+@setting_utilities.default(PluginSettings.RESOURCE_SERVERS)
+def _defaultResourceServers():
+    return []
+
+
+@setting_utilities.validator(
+    {
+        PluginSettings.ENABLED,
+        PluginSettings.DCR_ENABLED,
+        PluginSettings.ALLOW_DATA_OWN,
+    }
+)
+def _validateBoolean(doc):
+    if not isinstance(doc['value'], bool):
+        raise ValidationException('%s must be a boolean.' % doc['key'], 'value')
+
+
+def _validateInt(doc, low, high):
+    value = doc['value']
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ValidationException(
+            '%s must be an integer from %d to %d.' % (doc['key'], low, high), 'value'
+        )
+
+
+@setting_utilities.validator(PluginSettings.ISSUER)
+def _validateIssuer(doc):
+    value = doc['value'].strip()
+    if value:
+        try:
+            origin = canonical_origin(value)
+        except ValueError:
+            raise ValidationException('Issuer must be an absolute URL.', 'value') from None
+        if canonical_resource(value) != origin:
+            raise ValidationException(
+                'Issuer must be a bare origin (scheme://host[:port]) with no path.', 'value'
+            )
+        if not is_secure_or_loopback(origin):
+            raise ValidationException('Issuer must use https.', 'value')
+        value = origin
+    doc['value'] = value
+
+
+@setting_utilities.validator(PluginSettings.ACCESS_TOKEN_LIFETIME)
+def _validateAccessTokenLifetime(doc):
+    _validateInt(doc, 60, 86400)
+
+
+@setting_utilities.validator(PluginSettings.REFRESH_TOKEN_LIFETIME)
+def _validateRefreshTokenLifetime(doc):
+    _validateInt(doc, 1, 3650)
+    if doc['value'] > Setting().get(PluginSettings.REFRESH_TOKEN_MAX_LIFETIME):
+        raise ValidationException(
+            'Refresh token lifetime cannot exceed the maximum refresh token lifetime.', 'value'
+        )
+
+
+@setting_utilities.validator(PluginSettings.REFRESH_TOKEN_MAX_LIFETIME)
+def _validateRefreshTokenMaxLifetime(doc):
+    _validateInt(doc, 1, 3650)
+    if doc['value'] < Setting().get(PluginSettings.REFRESH_TOKEN_LIFETIME):
+        raise ValidationException(
+            'Maximum refresh token lifetime cannot be less than the refresh token lifetime.',
+            'value',
+        )
+
+
+@setting_utilities.validator(PluginSettings.DCR_MAX_CLIENTS)
+def _validateDcrMaxClients(doc):
+    _validateInt(doc, 0, 10**6)
+
+
+@setting_utilities.validator(PluginSettings.DCR_RATE_LIMIT)
+def _validateDcrRateLimit(doc):
+    _validateInt(doc, 0, 10**4)
+
+
+@setting_utilities.validator(PluginSettings.RESOURCE_SERVERS)
+def _validateResourceServers(doc):
+    servers = doc['value']
+    if not isinstance(servers, list):
+        raise ValidationException('Resource servers must be a list.', 'value')
+    seen = set()
+    result = []
+    for server in servers:
+        if not isinstance(server, dict) or not isinstance(server.get('url'), str):
+            raise ValidationException('Each resource server needs a "url".', 'value')
+        name = server.get('name')
+        if not isinstance(name, str) or not name.strip():
+            raise ValidationException('Each resource server needs a "name".', 'value')
+        try:
+            url = canonical_resource(server['url'])
+        except ValueError as e:
+            raise ValidationException(str(e), 'value') from None
+        if not is_secure_or_loopback(url):
+            raise ValidationException('Resource server URL must use https: %s' % url, 'value')
+        if url in seen:
+            raise ValidationException('Duplicate resource server: %s' % url, 'value')
+        seen.add(url)
+        result.append({'url': url, 'name': name.strip()})
+    doc['value'] = result
+
+
+def get_issuer():
+    """The issuer: ``mcp_auth.issuer``, else the origin of ``core.server_root``, else None.
+
+    Always a bare origin (mcp-auth D17), so metadata lives at the host root.
+    """
+    issuer = Setting().get(PluginSettings.ISSUER)
+    if issuer:
+        return issuer
+    serverRoot = Setting().get(SettingKey.SERVER_ROOT)
+    if serverRoot:
+        try:
+            return canonical_origin(serverRoot)
+        except ValueError:
+            return None
+    return None
+
+
+def api_url(issuer):
+    """Base URL of this plugin's REST endpoints for an issuer."""
+    return f'{issuer}/api/v1/mcp_auth'

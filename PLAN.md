@@ -19,11 +19,12 @@
 
 ## RESUME HERE
 
-- **State right now:** P0 done (2026-12-14). Nothing built; the only code is the P0.5 spike
-  (`spikes/p0_5_authlib.py`, 22/22 checks pass against authlib 1.9.11). P0.1 moved the target to
-  MCP revision **2026-07-28** and added D17–D19; P0.5 confirmed D12 and lists what authlib does
-  not do.
-- **Next action:** P1 — plugin skeleton. Pin `authlib>=1.9.11,<2`.
+- **State right now:** P1 done (2026-12-14), uncommitted. The plugin loads, declares its
+  collections and indexes, registers scopes, serves metadata at the host root and answers
+  self-introspection; 66 tests pass (`pytest`, needs MongoDB on `localhost:27017`). No OAuth flow
+  exists yet: the metadata advertises endpoints P2 builds.
+- **Next action:** P2 — the flows. Start from `spikes/p0_5_authlib.py`'s grant classes and its
+  P0.5 list of what authlib leaves to us.
 - **Blocked on:** nothing.
 - **Minimum Girder version: 5.0.25** — the first release with the OAuth plugin's
   `ALLOWED_REDIRECTS` (D8 depends on it).
@@ -89,7 +90,7 @@ Never renumber; code comments cite these as `mcp-auth D3` (this repo has no plan
 | D12 | **authlib (≥ 1.9.11, < 2) for the grant mechanics**, behind a thin adapter to Girder's request/response objects. It supplies the code grant, PKCE, refresh rotation, 7009, 7591, the 8414/9207 metadata models and the `iss` extension; the plugin supplies RFC 8707, CIMD, loopback matching, S256-only and the 7662-shaped self-introspection (P0.5 list). | Hand-rolled OAuth gets PKCE/redirect validation subtly wrong; authlib's server core is framework-agnostic. Confirmed by the P0.5 spike. | 2026-12-08, rev. 2026-12-14 |
 | D13 | **Client registration: CIMD first, DCR as a bounded fallback.** Metadata advertises `client_id_metadata_document_supported: true`; an `https` `client_id` with a path is fetched at `/authorize` (JSON, `client_id` equal to the URL, `redirect_uris` required; cached per HTTP headers; SSRF-guarded — https only, private/loopback/link-local addresses refused after resolution, size and time limits, no redirects). DCR (`/register`) stays **on by default** but bounded — per-IP rate limit, a cap on total clients, clients with no grant garbage-collected after 24 h — and accepts `application_type: "native"` with loopback redirects. A setting can disable DCR. | 2026-07-28 deprecates DCR in favour of CIMD, and claude.ai and Claude Code both use CIMD — claude.ai only when metadata has both the CIMD flag and `"none"` auth method. But the MCP Inspector uses DCR unless the user configures a CIMD URL, so DCR cannot go yet. | 2026-12-08, rev. 2026-12-14 |
 | D14 | **A pending authorization request is bound to the browser that started it.** `/authorize` sets an HttpOnly, Secure, SameSite=Lax cookie (path `/api/v1/mcp_auth`) holding a random nonce whose hash is stored on the request. `/continue` and the consent POST refuse a request whose nonce does not match. The consent form also carries a per-request CSRF token. | Without it: attacker starts `/authorize` with their own client, sends the login link to a victim already signed in at the provider (silent login), and POSTs consent themselves — the code goes to the attacker's redirect URI. Lax still lets the cookie ride the provider's top-level redirect back. | 2026-12-08 |
-| D15 | **Introspection is self-introspection**: `GET /mcp_auth/introspect` is `@access.token`, called by the resource server *with the token being checked* as `Girder-Token`, and returns RFC 7662-shaped `{active, scope, client_id, sub, aud, exp}` for that token only. It checks `expires` itself. | Only someone already holding the token can ask about it, so it leaks nothing and needs no per-resource-server credential store. The resource server checks `aud` against its own URL. | 2026-12-08 |
+| D15 | **Introspection is self-introspection**: `GET /mcp_auth/introspect`, called by the resource server *with the token being checked* as `Girder-Token`, returns RFC 7662-shaped `{active, scope, client_id, sub, aud, iss, exp, iat, token_type}` for that token only. Anything that is not a live MCP token — none, unknown, expired (checked here, not trusted to the TTL monitor), a web session token, a user no longer `enabled`, or the plugin disabled — is `{"active": false}` with 200. The route is `@access.public`, not `@access.token`: the latter would answer an unknown token with 401 and an expired one with `active: false`, two shapes for one answer. | Only someone already holding the token can ask about it, so it leaks nothing and needs no per-resource-server credential store. The resource server checks `aud` against its own URL. The user-status check costs one indexed read per cache miss (the resource library caches for ≤ 60 s) and closes the window D16 leaves open between refreshes. | 2026-12-08, rev. 2026-12-14 |
 | D16 | **User lifecycle is enforced by the plugin.** The refresh grant calls `User().verifyLogin(user)` and refuses (and revokes the grant) for a disabled or removed user. `model.user.remove` deletes the user's grants, refresh tokens and pending requests (core already deletes their `Token`s). | Core does not check `status` on token use, so without this a disabled user's refresh chain runs to the 90-day cap. | 2026-12-08 |
 | D17 | **RFC 9207 `iss` in every authorization response** (success and error redirects), with `authorization_response_iss_parameter_supported: true` in metadata. The issuer is the bare origin; metadata is served only at `/.well-known/oauth-authorization-server` (clients try it first for a path-less issuer, and its `issuer` must equal that origin exactly) — no `openid-configuration`. | 2026-07-28 makes `iss` a SHOULD for the AS and a MUST check for clients, and says it will become a MUST; the TS SDK (hence the Inspector) already enforces it. | 2026-12-14 |
 | D18 | **RFC 8707 `resource` binds the token, with one lenient case.** `resource` is compared after canonicalisation (lowercase scheme/host, no trailing slash, no fragment) against the registered resource servers; unknown → `invalid_target`. If a request omits it and exactly one resource server is registered, that one is used; otherwise `invalid_request`. The grant records it; refresh cannot change it. Protected-resource metadata's `resource` is the MCP URL exactly as users enter it, path included. | The spec makes `resource` a client MUST, and the TS SDK sends it on both requests; Anthropic's docs do not mention it, so P4 must check whether claude.ai and Claude Code send it before the lenient case is removed. | 2026-12-14 |
@@ -114,8 +115,19 @@ Under Girder's API root unless noted; final paths fixed in P1.
 Collections: `mcp_auth_client`, `mcp_auth_request` (pending authorization, TTL-indexed, minutes;
 holds the browser-nonce hash and, after login, `userId`), `mcp_auth_code` (TTL-indexed, ≤ 60 s,
 one-time), `mcp_auth_grant`, `mcp_auth_refresh` (hashed).
-Settings: enabled, access/refresh lifetimes, DCR on/off and caps, registered resource servers
-(URL + display name — no credential, D15).
+Settings (`girder_mcp_auth/settings.py`): `mcp_auth.enabled` (default off), `mcp_auth.issuer`
+(bare origin; default the origin of `core.server_root`), `access_token_lifetime` (s, 3600),
+`refresh_token_lifetime` / `refresh_token_max_lifetime` (days, 30 / 90), `dcr_enabled` (on),
+`dcr_max_clients` (1000), `dcr_rate_limit` (per IP per hour, 20), `allow_data_own` (off), and
+`resource_servers` (`[{url, name}]`, URLs stored canonical — no credential, D15). https only,
+except `http` on loopback hosts for local development.
+
+Packaging: one distribution, `girder-mcp-auth`. The base install has no dependencies and
+`girder_mcp_auth/__init__.py` imports nothing from Girder (a test enforces it), so an MCP server
+can install the resource library alone; the plugin needs the `plugin` extra
+(`girder`, `girder-oauth`, `authlib`), and its entry point is `girder_mcp_auth.plugin:McpAuthPlugin`.
+Scopes: `core.data.write` implies `core.data.read`, `core.data.own` implies `core.data.write`
+(Girder checks scopes literally, so `expand_scopes` writes implied ones onto the token).
 
 Deployment requirement: `oauth.allowed_redirects` must contain `https://<host>/api/v1/mcp_auth/continue`.
 The plugin checks this at load and logs an error if it is missing (an empty allowlist "works" but
@@ -145,7 +157,7 @@ leaves every other OAuth redirect on the deployment open).
 | # | phase | status | evidence it is done |
 |---|---|---|---|
 | P0 | **Verify the assumptions** (list below) | in progress — P0.2/3/4/6 answered | each item answered here with source/measurement |
-| P1 | Plugin skeleton: collections + indexes, settings, scope registry (D4), metadata endpoint at host root, self-introspection (D15), allowlist check at load | not started | unit tests; metadata validates against RFC 8414 field list |
+| P1 | Plugin skeleton: collections + indexes, settings, scope registry (D4), metadata endpoint at host root, self-introspection (D15), allowlist check at load | **done** 2026-12-14 | 66 tests, 97% line coverage; metadata passes authlib's RFC 8414 + 9207 validators (`tests/test_metadata.py`), and both it and introspection answer through Girder's real ASGI app (`asgiBoundServer`) |
 | P2 | Flows: registration, authorize → login (D8: session cookie, provider chooser, `auth_callback.after` hook) → consent with browser binding (D14), token (code + PKCE, refresh rotation + reuse detection, `verifyLogin` on refresh), revocation, user-removal cleanup (D16); CIMD fetch (D13), `iss` (D17), `resource` binding (D18) | not started | pytest-girder tests drive the full flow with a fake OAuth provider, including: the D14 attack fails; no `Token` is minted during login; existing web session survives; `state` format test; disabled user cannot refresh |
 | P3 | Resource library + example server | not started | example server passes the MCP Inspector's auth flow end-to-end |
 | P4 | Real-client matrix on a `deploy-dev` (claude.ai needs a publicly reachable one, see P0.1): claude.ai custom connector, Claude Code, MCP Inspector (+ any other client a project names) | not started | a table here: client × {discover, register, login, call, refresh, step-up, revoke}, plus: does each send `resource` (D18), and claude.ai's CIMD `client_id` |
@@ -254,7 +266,11 @@ leaves every other OAuth redirect on the deployment open).
 
 ## What shipped
 
-Nothing yet.
+Nothing released. Built so far (P1): the `girder_mcp_auth` plugin skeleton — `plugin.py` (load:
+oauth dependency, models, `mcp.grantId` sparse index on `token`, core scopes, REST, host-root
+mount, allowlist check), `settings.py`, `scopes.py` (`register_mcp_scope`, `mcp_scopes`,
+`expand_scopes`), `models.py` (five collections, indexes only), `metadata.py`, `rest.py`
+(`introspect`), `uri.py` (Girder-free URL canonicalisation).
 
 ## What was verified, and how
 
