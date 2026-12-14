@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block body %}
+  <p>
+    <strong>{{ client.name }}</strong> is asking to act as <strong>{{ user.login }}</strong>
+    through <strong>{{ resource_name }}</strong>.
+  </p>
+
+  {% if loopback %}
+    {# CIMD cannot stop another program on this computer from claiming this client's identity. #}
+    <div class="box warn">
+      This client runs on your own computer and returns to <code>{{ redirect_host }}</code>.
+      Continue only if you started this connection yourself just now.
+    </div>
+  {% endif %}
+
+  <div class="box">
+    <p>It will be able to:</p>
+    <ul class="scopes">
+      {% for scope in scopes %}
+        <li><strong>{{ scope.name }}</strong><br><span class="muted">{{ scope.description }}</span></li>
+      {% endfor %}
+    </ul>
+  </div>
+
+  <p class="muted">
+    Client: <code>{{ client.get_client_id() }}</code><br>
+    Returns to: <code>{{ redirect_host }}</code><br>
+    Server: <code>{{ resource }}</code>
+  </p>
+
+  <form method="post" action="{{ action }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="actions">
+      <button class="primary" type="submit" name="decision" value="allow">Allow</button>
+      <button type="submit" name="decision" value="deny">Deny</button>
+    </div>
+  </form>
+  <p class="muted">You can disconnect it at any time from your account.</p>
+{% endblock %}

@@ -1,13 +1,14 @@
 import logging
 
+from girder import events
 from girder.models.setting import Setting
 from girder.models.token import Token
 from girder.plugin import GirderPlugin, getPlugin
 from girder_oauth.rest import OAuth
 from girder_oauth.settings import PluginSettings as OAuthSettings
 
-from . import metadata, rest
-from .models import ALL_MODELS
+from . import flow, metadata, rest
+from .models import ALL_MODELS, McpAuthCode, McpAuthRequest, McpGrant, McpRefreshToken
 from .scopes import _registerCoreScopes
 from .settings import PluginSettings, api_url, get_issuer
 
@@ -50,6 +51,13 @@ def check_continue_allowlist():
     return True
 
 
+def remove_user_data(event):
+    """``model.user.remove``: core deletes the user's tokens; this deletes the rest (D16)."""
+    query = {'userId': event.info['_id']}
+    for model in (McpGrant, McpRefreshToken, McpAuthCode, McpAuthRequest):
+        model().removeWithQuery(query)
+
+
 class McpAuthPlugin(GirderPlugin):
     DISPLAY_NAME = 'MCP Authorization'
 
@@ -67,5 +75,8 @@ class McpAuthPlugin(GirderPlugin):
         info['serverRoot'].mount(
             metadata.AuthorizationServerMetadata(), metadata.WELL_KNOWN_PATH, metadata.MOUNT_CONFIG
         )
+
+        events.bind('oauth.auth_callback.after', 'mcp_auth', flow.on_oauth_callback)
+        events.bind('model.user.remove', 'mcp_auth', remove_user_data)
 
         check_continue_allowlist()

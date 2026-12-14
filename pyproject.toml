@@ -8,15 +8,18 @@ dynamic = ["version"]
 description = "Girder as an OAuth 2.1 authorization server for MCP clients, and a resource-server library for MCP servers built on it."
 readme = "PLAN.md"
 requires-python = ">=3.10"
-# The base install stays free of Girder so that MCP servers can install
-# girder_mcp_auth.resource on its own; the plugin's dependencies are an extra.
-dependencies = []
+# No Girder in the base install, so an MCP server can install girder_mcp_auth.resource on its
+# own. Deployments install plugins with a plain `pip install`, so everything the plugin needs
+# beyond Girder itself must be here, not in an extra.
+dependencies = [
+  "authlib>=1.9.11,<2",
+  "jinja2>=3.1",
+]
 
 [project.optional-dependencies]
 plugin = [
   "girder>=5.0.25",
   "girder-oauth>=5.0.25",
-  "authlib>=1.9.11,<2",
 ]
 test = [
   "girder-mcp-auth[plugin]",
@@ -30,6 +33,9 @@ mcp_auth = "girder_mcp_auth.plugin:McpAuthPlugin"
 
 [tool.setuptools.packages.find]
 include = ["girder_mcp_auth*"]
+
+[tool.setuptools.package-data]
+girder_mcp_auth = ["templates/*.html"]
 
 [tool.setuptools_scm]
 fallback_version = "0.0.0"

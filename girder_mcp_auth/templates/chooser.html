@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block body %}
+  <p><strong>{{ client_name }}</strong> wants to connect to your account. Sign in first.</p>
+  <div class="box">
+    {% for name, url in providers %}
+      <p><a class="button" href="{{ url }}">Sign in with {{ name }}</a></p>
+    {% else %}
+      <p>No sign-in provider is configured.</p>
+    {% endfor %}
+  </div>
+  <p class="muted">
+    Signed in with a password instead? Sign in to this site in another tab, then
+    <a href="{{ session_url }}">continue with that session</a>.
+  </p>
+{% endblock %}

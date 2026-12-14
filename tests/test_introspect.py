@@ -8,7 +8,7 @@ from pytest_girder.assertions import assertStatusOk
 
 from girder_mcp_auth.settings import PluginSettings
 
-from .conftest import ISSUER, RESOURCE, utcnow
+from .conftest import CLI_CLIENT, ISSUER, RESOURCE, utcnow
 
 pytestmark = pytest.mark.plugin('mcp_auth')
 
@@ -25,7 +25,7 @@ def test_live_mcp_token(enabled, user, make_mcp_token):
     body = introspect(enabled, token)
     assert body['active'] is True
     assert body['scope'] == 'core.data.read core.data.write'
-    assert body['client_id'] == 'https://client.example/cimd'
+    assert body['client_id'] == CLI_CLIENT
     assert body['sub'] == str(user['_id'])
     assert body['aud'] == RESOURCE
     assert body['iss'] == ISSUER

@@ -1,21 +1,283 @@
 import datetime
+import functools
+import hmac
+from urllib.parse import urlsplit
 
+import cherrypy
+from authlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
 from girder.api import access
-from girder.api.describe import Description, autoDescribeRoute
-from girder.api.rest import Resource, getCurrentToken, setResponseHeader
+from girder.api.describe import Description, autoDescribeRoute, describeRoute
+from girder.api.rest import Resource, getBodyJson, getCurrentToken, setResponseHeader
+from girder.exceptions import AccessException, RestException
 from girder.models.setting import Setting
 from girder.models.user import User
 
-from .settings import PluginSettings, get_issuer
+from . import flow, pages
+from .models import McpClient, McpGrant
+from .pages import PageError
+from .scopes import mcp_scopes
+from .server import (
+    GirderOAuth2Request,
+    Issuer,
+    build_server,
+    record_grant,
+    resource_servers,
+    revoke_grant,
+)
+from .settings import PluginSettings, api_url, get_issuer
+from .uri import LOOPBACK_HOSTS
 
 INACTIVE = {'active': False}
+
+SERVER = build_server()
+
+
+def flow_endpoint(fun):
+    """Answer a ``PageError`` with an HTML page; 404 everything while the plugin is off."""
+
+    @functools.wraps(fun)
+    def wrapped(*args, **kwargs):
+        try:
+            if not Setting().get(PluginSettings.ENABLED) or not get_issuer():
+                raise PageError('Not available', 'MCP sign-in is not enabled here.', 404)
+            return fun(*args, **kwargs)
+        except PageError as e:
+            return pages.error_page(e)
+
+    return wrapped
+
+
+def _json_response(resp):
+    """Send an authlib response as the endpoint's JSON body."""
+    cherrypy.response.status = resp.status
+    for key, value in resp.headers.items():
+        if key.lower() != 'content-type':
+            setResponseHeader(key, value)
+    return resp.body
+
+
+def _redirect(resp):
+    raise cherrypy.HTTPRedirect(resp.location, 302)
+
+
+def _authorize_error(oauthRequest, error):
+    """Redirect an error to the client when its redirect_uri is trusted, else show it here."""
+    resp = SERVER.handle_error_response(oauthRequest, error)
+    if resp.location:
+        # Raised before authlib's hooked response path, so iss is added here (D17).
+        Issuer().add_issuer_parameter(SERVER, resp)
+        _redirect(resp)
+    raise PageError('Cannot connect', error.get_error_description() or error.error, resp.status)
+
+
+def _authorize_request(query):
+    return GirderOAuth2Request('GET', f'{api_url(get_issuer())}/authorize?{query}')
+
+
+def _validated_grant(query, user=None):
+    oauthRequest = _authorize_request(query)
+    try:
+        return SERVER.get_consent_grant(oauthRequest, end_user=user)
+    except OAuth2Error as e:
+        _authorize_error(oauthRequest, e)
+
+
+def _deny(doc, description='The user denied the request.'):
+    flow.finish_request(doc)
+    grant = _validated_grant(doc['query'])
+    _authorize_error(
+        grant.request,
+        AccessDeniedError(
+            description, redirect_uri=doc['redirectUri'], state=grant.request.payload.state
+        ),
+    )
+
+
+def _request_user(doc):
+    user = doc['userId'] and User().load(doc['userId'], force=True)
+    if not user:
+        raise PageError('Not signed in', 'Sign-in did not complete. Start again from your app.')
+    try:
+        User().verifyLogin(user)
+    except AccessException:
+        raise PageError('Sign-in failed', 'This account cannot sign in.', 403) from None
+    return user
 
 
 class McpAuth(Resource):
     def __init__(self):
         super().__init__()
         self.resourceName = 'mcp_auth'
+        self.route('GET', ('authorize',), self.authorize)
+        self.route('GET', ('continue', ':requestId'), self.continueLogin)
+        self.route('GET', ('consent', ':requestId'), self.consentPage)
+        self.route('POST', ('consent', ':requestId'), self.consentDecision)
+        self.route('POST', ('token',), self.token)
+        self.route('POST', ('revoke',), self.revoke)
+        self.route('POST', ('register',), self.register)
         self.route('GET', ('introspect',), self.introspect)
+        self.route('GET', ('grants',), self.listGrants)
+        self.route('DELETE', ('grants', ':id'), self.deleteGrant)
+
+    # --- authorization code flow ---------------------------------------------------------------
+
+    @access.public
+    @describeRoute(
+        Description('OAuth 2.1 authorization endpoint for MCP clients (browser).').notes(
+            'Validates the request, binds it to this browser, identifies the user from an '
+            'existing session or an OAuth provider login, then asks for consent.'
+        )
+    )
+    @flow_endpoint
+    def authorize(self, params):
+        query = cherrypy.request.query_string
+        grant = _validated_grant(query)
+        doc = flow.create_request(query, grant)
+        user = flow.session_user()
+        if user:
+            flow.set_user(doc, user)
+            raise cherrypy.HTTPRedirect(flow.consent_url(doc['_id']), 302)
+        links = flow.provider_links(doc['_id'])
+        if len(links) == 1:
+            raise cherrypy.HTTPRedirect(links[0][1], 302)
+        return pages.render(
+            'chooser.html',
+            'Sign in',
+            client_name=grant.client.name,
+            providers=links,
+            session_url=flow.continue_url(doc['_id']),
+        )
+
+    @access.public
+    @describeRoute(
+        Description('Where a provider login returns to (browser).')
+        .param('requestId', 'The pending request.', paramType='path')
+        .param('error', 'Set by the OAuth plugin when the account cannot sign in.', required=False)
+    )
+    @flow_endpoint
+    def continueLogin(self, requestId, params):
+        doc = flow.load_request(requestId)
+        if params.get('error'):
+            _deny(doc, 'Sign-in failed: %s' % params['error'])
+        if doc['userId'] is None:
+            user = flow.session_user()
+            if user is None:
+                raise PageError(
+                    'Not signed in', 'Sign-in did not complete. Start again from your app.', 403
+                )
+            flow.set_user(doc, user)
+        raise cherrypy.HTTPRedirect(flow.consent_url(requestId), 302)
+
+    @access.public
+    @describeRoute(
+        Description('The consent page (browser).').param(
+            'requestId', 'The pending request.', paramType='path'
+        )
+    )
+    @flow_endpoint
+    def consentPage(self, requestId, params):
+        doc = flow.load_request(requestId)
+        user = _request_user(doc)
+        grant = _validated_grant(doc['query'], user)
+        client = grant.client
+        redirectHost = urlsplit(doc['redirectUri']).hostname
+        loopback = redirectHost in LOOPBACK_HOSTS
+
+        existing = McpGrant().findOne(
+            {'userId': user['_id'], 'clientId': client.get_client_id(), 'resource': doc['resource']}
+        )
+        # A remembered grant skips the page, except for a loopback redirect: any local program
+        # can claim a loopback client's identity (D7, D19).
+        if existing and set(doc['scope']) <= set(existing['scope']) and not loopback:
+            return self._approve(doc, user, grant)
+
+        offered = mcp_scopes()
+        return pages.render(
+            'consent.html',
+            'Allow access?',
+            user=user,
+            client=client,
+            redirect_host=redirectHost,
+            loopback=loopback,
+            resource=doc['resource'],
+            resource_name=resource_servers().get(doc['resource'], doc['resource']),
+            scopes=[offered[s] for s in doc['scope'] if s in offered],
+            csrf=doc['csrf'],
+            action=flow.consent_url(requestId),
+        )
+
+    @access.public
+    @describeRoute(
+        Description('Record the consent decision (browser form post).')
+        .param('requestId', 'The pending request.', paramType='path')
+        .param('csrf', 'The form token.', paramType='formData')
+        .param('decision', '"allow" or "deny".', paramType='formData')
+    )
+    @flow_endpoint
+    def consentDecision(self, requestId, params):
+        doc = flow.load_request(requestId)
+        if not hmac.compare_digest(str(params.get('csrf', '')), doc['csrf']):
+            raise PageError('Cannot continue', 'The form has expired. Start again.', 403)
+        user = _request_user(doc)
+        if params.get('decision') != 'allow':
+            _deny(doc)
+        return self._approve(doc, user, _validated_grant(doc['query'], user))
+
+    def _approve(self, doc, user, grant):
+        stored = record_grant(user, grant.client, doc['resource'], doc['scope'])
+        grant.request.mcp_grant_id = stored['_id']
+        flow.finish_request(doc)
+        resp = SERVER.create_authorization_response(grant.request, grant_user=user, grant=grant)
+        if not resp.location:
+            raise PageError('Cannot connect', 'The request could not be completed.', resp.status)
+        _redirect(resp)
+
+    # --- token, revocation, registration (machine-to-machine) -----------------------------------
+
+    def _oauth_post(self, endpoint):
+        url = f'{api_url(get_issuer())}/{endpoint}'
+        return GirderOAuth2Request(
+            'POST', url, form=cherrypy.request.body.params, headers=cherrypy.request.headers
+        )
+
+    @access.public
+    @describeRoute(
+        Description('OAuth 2.1 token endpoint: authorization_code and refresh_token grants.')
+    )
+    def token(self, params):
+        if not Setting().get(PluginSettings.ENABLED):
+            raise RestException('Not found.', 404)
+        return _json_response(SERVER.create_token_response(self._oauth_post('token')))
+
+    @access.public
+    @describeRoute(Description('RFC 7009 token revocation.'))
+    def revoke(self, params):
+        if not Setting().get(PluginSettings.ENABLED):
+            raise RestException('Not found.', 404)
+        return _json_response(
+            SERVER.create_endpoint_response('revocation', self._oauth_post('revoke'))
+        )
+
+    @access.public
+    @describeRoute(Description('RFC 7591 dynamic client registration (public clients only).'))
+    def register(self, params):
+        if not Setting().get(PluginSettings.ENABLED) or not Setting().get(
+            PluginSettings.DCR_ENABLED
+        ):
+            raise RestException('Not found.', 404)
+        if McpClient().find({'source': 'dcr'}).count() >= Setting().get(
+            PluginSettings.DCR_MAX_CLIENTS
+        ):
+            cherrypy.response.status = 503
+            return {
+                'error': 'temporarily_unavailable',
+                'error_description': 'Client registration is closed.',
+            }
+        url = f'{api_url(get_issuer())}/register'
+        request = ('POST', url, getBodyJson(), cherrypy.request.headers)
+        return _json_response(SERVER.create_endpoint_response('client_registration', request))
+
+    # --- introspection and grant management --------------------------------------------------
 
     @access.public
     @autoDescribeRoute(
@@ -55,3 +317,38 @@ class McpAuth(Resource):
             'iat': int(token['created'].timestamp()),
             'token_type': 'Bearer',
         }
+
+    @access.user
+    @autoDescribeRoute(
+        Description("List the MCP clients connected to the current user's account.").notes(
+            'Needs a web session: an MCP token cannot list or revoke grants.'
+        )
+    )
+    def listGrants(self):
+        user = self.getCurrentUser()
+        names = resource_servers()
+        return [
+            {
+                '_id': grant['_id'],
+                'clientId': grant['clientId'],
+                'clientName': grant.get('clientName'),
+                'resource': grant['resource'],
+                'resourceName': names.get(grant['resource'], grant['resource']),
+                'scope': grant['scope'],
+                'created': grant['created'],
+                'lastUsed': grant.get('lastUsed'),
+            }
+            for grant in McpGrant().find({'userId': user['_id']}, sort=[('created', -1)])
+        ]
+
+    @access.user
+    @autoDescribeRoute(
+        Description(
+            'Disconnect an MCP client: delete the grant and every token issued under it.'
+        ).modelParam('id', model=McpGrant, destName='grant')
+    )
+    def deleteGrant(self, grant):
+        user = self.getCurrentUser()
+        if grant['userId'] != user['_id'] and not user['admin']:
+            raise AccessException('This grant belongs to another user.')
+        revoke_grant(grant['_id'])
