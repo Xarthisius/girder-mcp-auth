@@ -306,7 +306,7 @@ class McpAuth(Resource):
         if not token or 'mcp' not in token or 'userId' not in token:
             return INACTIVE
         # Token().load does not check expiry, and the TTL monitor deletes lazily.
-        if token['expires'] <= datetime.datetime.now(datetime.timezone.utc):
+        if token['expires'] <= datetime.datetime.now(datetime.UTC):
             return INACTIVE
         # Core does not check user status per request; a disabled user's token stops here.
         user = User().load(token['userId'], force=True, fields=['status', 'admin'])

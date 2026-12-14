@@ -41,7 +41,7 @@ from .uri import LOOPBACK_HOSTS, canonical_resource, is_secure_or_loopback
 
 
 def utcnow():
-    return datetime.datetime.now(datetime.timezone.utc)
+    return datetime.datetime.now(datetime.UTC)
 
 
 def hash_secret(value):

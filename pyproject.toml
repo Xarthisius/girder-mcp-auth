@@ -7,7 +7,7 @@ name = "girder-mcp-auth"
 dynamic = ["version"]
 description = "Girder as an OAuth 2.1 authorization server for MCP clients, and a resource-server library for MCP servers built on it."
 readme = "PLAN.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 # No Girder in the base install, so an MCP server can install girder_mcp_auth.resource on its
 # own. Deployments install plugins with a plain `pip install`, so everything the plugin needs
 # beyond Girder itself must be here, not in an extra.
@@ -27,6 +27,7 @@ test = [
   "pytest",
   "pytest-cov",
   "pytest-girder>=5.0.25",
+  "ruff",
   "trustme>=1.2",
 ]
 
@@ -48,7 +49,7 @@ addopts = ["--strict-markers"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py312"
 extend-exclude = ["spikes"]
 
 [tool.ruff.lint]

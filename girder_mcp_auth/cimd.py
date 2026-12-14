@@ -83,7 +83,7 @@ def fetch_document(url):
     try:
         # Girder runs each request on its own thread, with no event loop of its own.
         body = asyncio.run(asyncio.wait_for(_get(url, address), TIMEOUT))
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise CimdError('Client metadata fetch timed out') from None
     except httpx.HTTPError as e:
         raise CimdError('Client metadata fetch failed: %s' % e) from None
@@ -125,7 +125,7 @@ def load_client(url):
 
     Raises ``CimdError`` when no usable document is available.
     """
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     cached = McpClient().findOne({'clientId': url, 'source': 'cimd'})
     if cached and cached['refreshAt'] > now:
         return cached
