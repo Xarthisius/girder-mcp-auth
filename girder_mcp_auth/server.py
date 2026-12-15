@@ -36,6 +36,7 @@ from girder.models.user import User
 from pymongo import ReturnDocument
 
 from . import cimd
+from .audit import audit
 from .metadata import build_metadata
 from .models import McpAuthCode, McpClient, McpGrant, McpRefreshToken
 from .scopes import expand_scopes
@@ -343,6 +344,12 @@ class RefreshTokenGrant(grants.RefreshTokenGrant):
             if spent:
                 # A spent token presented again: one of the two holders is not the client (D5).
                 revoke_grant(spent['grantId'])
+                audit(
+                    'refresh_reuse',
+                    grantId=spent['grantId'],
+                    userId=spent['userId'],
+                    clientId=spent['clientId'],
+                )
             return None
         request = self.request
         if 'resource' in request.payload.data and check_resource(request) != doc['resource']:
@@ -362,9 +369,16 @@ class RefreshTokenGrant(grants.RefreshTokenGrant):
             User().verifyLogin(user)
             if admin_refused(user):
                 raise AccessException('Administrators cannot use MCP clients here (D20).')
-        except AccessException:
+        except AccessException as e:
             # Core never checks status per request; this is where a disabled user stops (D16).
             revoke_grant(refresh_token['grantId'])
+            audit(
+                'refresh_refused',
+                grantId=refresh_token['grantId'],
+                userId=refresh_token['userId'],
+                clientId=refresh_token['clientId'],
+                reason=str(e),
+            )
             raise InvalidGrantError('The user can no longer sign in.') from None
         return user
 
@@ -525,6 +539,13 @@ class Revocation(RevocationEndpoint):
         query = {'grantId': ref['grantId'], 'chainId': ref.get('chainId')}
         Token().removeWithQuery({f'mcp.{k}': v for k, v in query.items()})
         McpRefreshToken().removeWithQuery(query)
+        audit(
+            'token_revoke',
+            grantId=ref['grantId'],
+            chainId=ref.get('chainId'),
+            userId=token['userId'],
+            clientId=ref['clientId'],
+        )
 
 
 class Registration(ClientRegistrationEndpoint):
@@ -556,6 +577,12 @@ class Registration(ClientRegistrationEndpoint):
                 'metadata': {**client_metadata, 'client_id': client_info['client_id']},
                 'created': utcnow(),
             }
+        )
+        audit(
+            'client_register',
+            clientId=doc['clientId'],
+            clientName=client_metadata.get('client_name'),
+            redirectUris=uris,
         )
         return Client(doc)
 

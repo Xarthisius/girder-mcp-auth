@@ -8,6 +8,7 @@ import cherrypy
 from girder.models.setting import Setting
 from pymongo import ReturnDocument
 
+from . import audit
 from .models import McpRateCount
 from .settings import PluginSettings
 
@@ -38,7 +39,7 @@ def _bucket(address):
     return str(ip)
 
 
-def _request_address():
+def request_address():
     request = cherrypy.request
     return client_address(
         request.headers.get('X-Forwarded-For'),
@@ -86,7 +87,7 @@ def over_limit(name, limit):
         return False
     window = int(time.time()) // WINDOW
     doc = McpRateCount().collection.find_one_and_update(
-        {'_id': f'{name}:{_bucket(_request_address())}:{window}'},
+        {'_id': f'{name}:{_bucket(request_address())}:{window}'},
         {
             '$inc': {'count': 1},
             '$setOnInsert': {
@@ -96,6 +97,8 @@ def over_limit(name, limit):
         upsert=True,
         return_document=ReturnDocument.AFTER,
     )
+    if doc['count'] == limit + 1:  # once per client and window, so a flood cannot fill the log
+        audit.audit('rate_limit', endpoint=name, limit=limit)
     return doc['count'] > limit
 
 

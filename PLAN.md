@@ -30,17 +30,13 @@
   (2026-12-15): a **Connected apps** tab on the account page and the plugin's admin page
   (`girder_mcp_auth/web_client/`). P6 started (2026-12-15): per-IP rate limits on `/register`
   and `/authorize` keyed on the address the outermost trusted proxy saw (`proxy_count`), and
-  R6/R7 closed (PR #7). A security review of P1–P2
+  R6/R7 closed (PR #7); audit events through Girder's `auditLogger` (2026-12-15, `audit.py`).
+  A security review of P1–P2
   (2026-12-14, two rounds) fixed token-lifecycle races, decommissioned resources and scopes,
   a cookie bomb and DCR exhaustion; what it left for later is under
   [Security review](#security-review-2026-12-14).
 - **Next action:** P6, in this order, one PR each:
-  1. **Audit events** through Girder's core `auditLogger` (`from girder import auditLogger`;
-     `auditLogger.info('mcp_auth.<event>', extra={'details': {...}})`), which the bundled
-     `audit_logs` plugin stores with IP, user and time — nothing stored by us. Events: consent
-     given/widened, grant disconnected (by user or admin), token revoked (RFC 7009), refresh
-     reuse detected (grant deleted, D5), refresh refused for a disabled/removed/admin user
-     (D16, D20), DCR registration, rate limit hit.
+  1. ~~**Audit events**~~ — done (2026-12-15), see the P6 notes under the settings.
   2. **R13**: the browser cookie as `__Host-mcp_auth_browser` with `Path=/` on https issuers.
   3. **Threat-model review** against the MCP spec's Security Best Practices page (2026-07-28
      revision): walk each attack it lists against this design, write the notes into the P6 row;
@@ -196,6 +192,18 @@ socket peer (`ratelimit.client_address`). IPv6 counts per /64. The admin page's 
 when its own request shows `proxy_count` is wrong: fewer forwarded entries than proxies (the
 proxy sets none, so all clients would share one allowance) or entries with `proxy_count` 0.
 Checked on `deploy-dev` behind Traefik: a forged leftmost entry counts as the real client.
+P6's audit events (`audit.py`) go to Girder's core `auditLogger` as `mcp_auth.<event>`, which the
+bundled `audit_logs` plugin stores with time, user and `remote.ip`; nothing is stored by us, and
+without that plugin they go nowhere. Events: `consent` (the user pressed Allow; a remembered grant
+that skips the page logs none), `grant_disconnect` (`userId` is the grant's owner; the record's own
+user says who did it), `token_revoke` (RFC 7009, one chain), `refresh_reuse` (D5),
+`refresh_refused` (disabled, removed or admin, D16/D20, with the reason), `client_register`
+(DCR), and `rate_limit` (only the first refused request per client and window, so a flood cannot
+fill the log). Each carries `clientAddress`, the rate limits' address, because the record's `ip`
+is forgeable. `/token` and `/revoke` are `@disableAuditLog`: Girder 5.0.27's `audit_logs` stores
+every request's parameters unredacted, which would put refresh tokens and PKCE verifiers in the
+database in clear (Girder's unreleased redaction masks `refresh_token` and `token`, but not
+`code` or `code_verifier`).
 Deliberately no per-IP limit on `/token`: claude.ai refreshes from Anthropic's shared egress, so
 one would throttle all its users together; instead `/token` and `/revoke` never fetch a
 `client_id` URL not already cached (only `/authorize` does; a cached one still refreshes, so
@@ -265,7 +273,7 @@ path-inserted URL; Claude Code's probe of the root is a harmless 404):
 | P3 | Resource library + example server | **done** 2026-12-14 | `tests/test_resource.py` (real Girder + real MCP server, incl. a token from the full flow calling a tool); the web MCP Inspector against `deploy-dev` (example image behind Traefik, Girder at `girder.local.xarthisius.xyz`): DCR, provider sign-in as a non-admin, consent, token, `whoami` and `list_my_folders` work |
 | P4 | Real-client matrix on a `deploy-dev` (claude.ai needs a publicly reachable one, see P0.1): claude.ai custom connector, Claude Code, MCP Inspector (+ any other client a project names) | **done locally** 2026-12-15 (Claude Code, Inspector); claude.ai deferred (public host) | a table here: client × {discover, register, login, call, refresh, step-up, revoke}, plus: does each send `resource` (D18), and claude.ai's CIMD `client_id` |
 | P5 | Grants UI (Girder web-client plugin page, following the "`girder` global, no runtime import of `@girder/core`" rule) + admin settings page | **done** 2026-12-15 | a Playwright run against a local Girder (scratch database): the account page's **Connected apps** tab lists a CIMD client "from" its domain and a DCR one as "unverified", Disconnect removes it; the admin page shows the allowlist problem, refuses a server with no name, saves canonical URLs and lifetimes past the old maximum; no page errors. On `deploy-dev` the tab lists the user's real clients. Disconnect is `DELETE /mcp_auth/grants/:id`, whose next-call 401 P4 verified |
-| P6 | Hardening: rate limits, DCR caps + GC and CIMD SSRF guard (D13), audit log of grant/revoke/refresh-reuse events, threat-model review against the MCP spec's security-best-practices page | in progress: rate limits and R6/R7 done 2026-12-15 (PR #7, `tests/test_limits.py`); DCR caps + GC and the CIMD SSRF guard were done in P2 and the security review; next the audit log, then R13 and the review (RESUME HERE) | review notes here |
+| P6 | Hardening: rate limits, DCR caps + GC and CIMD SSRF guard (D13), audit log of grant/revoke/refresh-reuse events, threat-model review against the MCP spec's security-best-practices page | in progress: rate limits and R6/R7 done 2026-12-15 (PR #7, `tests/test_limits.py`); audit log done 2026-12-15 (`tests/test_audit.py`); DCR caps + GC and the CIMD SSRF guard were done in P2 and the security review; next R13, then the review (RESUME HERE) | review notes here |
 | P7 | Release: versioned package, adopter guide (README), first adopter (SIVACOR) on `deploy-dev` | not started | SIVACOR's 12-P4 passes |
 | P8 | *Proposed:* [autonomous agents](#autonomous-agents-proposed-p8) — agent accounts, approval, client credentials, scope caps, tool allowlists, kill switch | not scheduled; P8.0 first | an agent with no browser calls a tool as itself; disabling it ends its access within the configured window |
 
@@ -498,7 +506,7 @@ Nothing released. Built so far:
   with `clientHost` and `scopeNames`, the allowlist check as `settings.continue_allowlist_problem`.
 - P6 (so far) — `ratelimit.py` and `mcp_auth_rate`; `authorize_rate_limit`, `proxy_count`;
   `/token` and `/revoke` fetch no uncached `client_id`; `models.remove_unused_clients` covering
-  CIMD.
+  CIMD; `audit.py` and the events it logs; `@disableAuditLog` on `/token` and `/revoke`.
 
 ## What was verified, and how
 

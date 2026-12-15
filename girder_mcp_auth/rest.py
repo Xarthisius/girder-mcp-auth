@@ -7,12 +7,19 @@ import cherrypy
 from authlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
 from girder.api import access
 from girder.api.describe import Description, autoDescribeRoute, describeRoute
-from girder.api.rest import Resource, getBodyJson, getCurrentToken, setResponseHeader
+from girder.api.rest import (
+    Resource,
+    disableAuditLog,
+    getBodyJson,
+    getCurrentToken,
+    setResponseHeader,
+)
 from girder.exceptions import AccessException, RestException
 from girder.models.setting import Setting
 from girder.models.user import User
 
 from . import cimd, flow, pages, ratelimit
+from .audit import audit
 from .models import McpClient, McpGrant, remove_unused_clients
 from .pages import PageError
 from .scopes import mcp_scopes
@@ -278,7 +285,15 @@ class McpAuth(Resource):
             _deny(doc, 'Administrators cannot connect MCP clients on this site.')
         if decision != 'allow':
             _deny(doc)
-        return self._approve(doc, user, _validated_grant(doc['query'], user))
+        grant = _validated_grant(doc['query'], user)
+        audit(
+            'consent',
+            userId=user['_id'],
+            clientId=grant.client.get_client_id(),
+            resource=doc['resource'],
+            scope=doc['scope'],
+        )
+        return self._approve(doc, user, grant)
 
     def _approve(self, doc, user, grant):
         stored = record_grant(user, grant.client, doc['resource'], doc['scope'])
@@ -301,15 +316,19 @@ class McpAuth(Resource):
         )
         return _json_response(respond(request))
 
+    # disableAuditLog: the audit_logs plugin would store these endpoints' form bodies, codes,
+    # verifiers and refresh tokens included, unredacted. What matters is logged by audit().
     @access.public
     @describeRoute(
         Description('OAuth 2.1 token endpoint: authorization_code and refresh_token grants.')
     )
+    @disableAuditLog
     def token(self, params):
         return self._form_endpoint('token', SERVER.create_token_response)
 
     @access.public
     @describeRoute(Description('RFC 7009 token revocation.'))
+    @disableAuditLog
     def revoke(self, params):
         return self._form_endpoint(
             'revoke', lambda request: SERVER.create_endpoint_response('revocation', request)
@@ -425,6 +444,13 @@ class McpAuth(Resource):
         if grant['userId'] != user['_id'] and not user['admin']:
             raise AccessException('This grant belongs to another user.')
         revoke_grant(grant['_id'])
+        # By the grant's user or an admin: the audit record's own userId says which.
+        audit(
+            'grant_disconnect',
+            grantId=grant['_id'],
+            userId=grant['userId'],
+            clientId=grant['clientId'],
+        )
 
     @access.admin
     @autoDescribeRoute(
