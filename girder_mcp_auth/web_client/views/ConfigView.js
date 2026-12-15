@@ -39,7 +39,15 @@ const ConfigView = View.extend({
         'submit #g-mcp-auth-settings-form'(event) {
             event.preventDefault();
             this.$('#g-mcp-auth-error-message').empty();
-            const number = (id) => parseInt(this.$(id).val(), 10);
+            // An empty or non-numeric field would go out as null, which Girder takes as "reset to
+            // the default": refuse it here, before anything is saved.
+            const blank = this.$('input[type="number"]').filter((i, el) => !Number.isInteger(Number(el.value)) || el.value.trim() === '');
+            if (blank.length) {
+                const label = this.$(`label[for="${blank.first().attr('id')}"]`).text();
+                this.$('#g-mcp-auth-error-message').text(`${label} must be a whole number.`);
+                return;
+            }
+            const number = (id) => Number(this.$(id).val());
             const checked = (id) => this.$(id).is(':checked');
             const refresh = { key: 'mcp_auth.refresh_token_lifetime', value: number('#g-mcp-auth-refresh-lifetime') };
             const refreshMax = { key: 'mcp_auth.refresh_token_max_lifetime', value: number('#g-mcp-auth-refresh-max-lifetime') };
