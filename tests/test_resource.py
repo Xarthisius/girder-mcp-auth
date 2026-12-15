@@ -14,6 +14,7 @@ from girder.models.setting import Setting
 from girder.models.token import Token
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.server.auth.middleware.auth_context import get_access_token
 
 from girder_mcp_auth.resource import GirderMCPServer, IntrospectionVerifier, ScopeChallenge
 from girder_mcp_auth.settings import PluginSettings
@@ -23,6 +24,8 @@ from .conftest import Browser, exchange
 pytestmark = pytest.mark.plugin('mcp_auth')
 
 SCOPES = ['core.user_info.read']
+#: What the ``my_folders`` tool needs beyond SCOPES.
+TOOL_SCOPES = ['core.data.read']
 #: Another MCP server on the same Girder: its tokens are live, but not for ours (D10).
 OTHER = 'https://other.example.org/mcp'
 
@@ -57,6 +60,10 @@ def mcp_server(girder):
     def whoami() -> str:
         return mcp.girder().get('user/me')['login']
 
+    @mcp.tool(scopes=TOOL_SCOPES)
+    def my_folders() -> int:
+        return len(list(mcp.girder().listFolder(get_access_token().subject, 'user')))
+
     port = int(mcpUrl.rsplit(':', 1)[1].split('/')[0])
     server = uvicorn.Server(
         uvicorn.Config(mcp.streamable_http_app(), host='127.0.0.1', port=port, log_level='warning')
@@ -71,13 +78,21 @@ def mcp_server(girder):
     thread.join(5)
 
 
-def call_whoami(url, token):
+def call_tool(url, token, name='whoami'):
     async def call():
         http = httpx2.AsyncClient(headers={'Authorization': f'Bearer {token}'})
         async with Client(streamable_http_client(url, http_client=http)) as client:
-            return await client.call_tool('whoami', {})
+            return await client.call_tool(name, {})
 
     return asyncio.run(call())
+
+
+def post(url, message, token=None):
+    """One JSON-RPC message, outside any session: refused before the SDK would ask for one."""
+    headers = {'Accept': 'application/json, text/event-stream'}
+    if token is not None:
+        headers['Authorization'] = f'Bearer {token}'
+    return httpx2.post(url, json={'jsonrpc': '2.0', 'id': 1, **message}, headers=headers)
 
 
 def test_does_not_import_girder():
@@ -174,7 +189,7 @@ def test_api_reached_apart_from_the_issuer(girder, user, make_mcp_token):
 
 def test_tool_call_acts_as_the_user(mcp_server, user, make_mcp_token):
     token = make_mcp_token(user, scope=SCOPES, resource=mcp_server)
-    result = call_whoami(mcp_server, token['_id'])
+    result = call_tool(mcp_server, token['_id'])
     assert not result.is_error, result
     assert result.content[0].text == user['login']
 
@@ -189,25 +204,55 @@ def test_protected_resource_metadata(mcp_server, girder):
 
 
 @pytest.mark.parametrize(
-    ('token_args', 'status'),
+    ('token_args', 'status', 'scope'),
     [
-        (None, 401),  # no token
-        ({'resource': OTHER}, 401),  # live, but issued for another server (D10)
-        ({'scope': ['core.data.read']}, 403),  # lacks a scope the server needs: step-up
+        (None, 401, SCOPES),  # no token
+        ({'resource': OTHER}, 401, SCOPES),  # live, but issued for another server (D10)
+        # Lacks a scope the server needs: step-up, keeping the one it has.
+        ({'scope': TOOL_SCOPES}, 403, SCOPES + TOOL_SCOPES),
     ],
 )
-def test_refusals(mcp_server, user, make_mcp_token, token_args, status):
-    headers = {'Accept': 'application/json, text/event-stream'}
+def test_refusals(mcp_server, user, make_mcp_token, token_args, status, scope):
+    token = None
     if token_args is not None:
         token = make_mcp_token(user, **{'scope': SCOPES, 'resource': mcp_server, **token_args})
-        headers['Authorization'] = f'Bearer {token["_id"]}'
-    resp = httpx2.post(
-        mcp_server, json={'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}, headers=headers
-    )
+        token = token['_id']
+    resp = post(mcp_server, {'method': 'ping'}, token)
     assert resp.status_code == status
     challenge = resp.headers['WWW-Authenticate']
     assert 'resource_metadata="' in challenge
-    assert f'scope="{" ".join(SCOPES)}"' in challenge  # what the client must ask for (step-up)
+    assert f'scope="{" ".join(scope)}"' in challenge  # what the client must ask for (step-up)
+
+
+def test_tool_scopes(mcp_server, user, make_mcp_token):
+    """A tool needing more than the server's scopes: only calling it asks for them."""
+    token = make_mcp_token(user, scope=SCOPES, resource=mcp_server)['_id']
+    assert call_tool(mcp_server, token).content[0].text == user['login']
+    resp = post(mcp_server, {'method': 'tools/call', 'params': {'name': 'my_folders'}}, token)
+    assert resp.status_code == 403
+    challenge = resp.headers['WWW-Authenticate']
+    assert 'error="insufficient_scope"' in challenge
+    assert f'scope="{" ".join(SCOPES + TOOL_SCOPES)}"' in challenge
+    assert 'resource_metadata="' in challenge
+
+    token = make_mcp_token(user, scope=SCOPES + TOOL_SCOPES, resource=mcp_server)['_id']
+    result = call_tool(mcp_server, token, 'my_folders')
+    assert not result.is_error, result
+    assert result.content[0].text == '2'  # Public and Private
+
+
+@pytest.mark.parametrize(
+    'body', [b'not json', b'[]', b'{"method": "tools/call", "params": {"name": ["x"]}}']
+)
+def test_tool_scopes_malformed_request(mcp_server, user, make_mcp_token, body):
+    """Not a tools/call the check can read: the SDK refuses it, as it would without the check."""
+    token = make_mcp_token(user, scope=SCOPES, resource=mcp_server)['_id']
+    headers = {
+        'Authorization': f'Bearer {token}',
+        'Accept': 'application/json, text/event-stream',
+        'Content-Type': 'application/json',
+    }
+    assert httpx2.post(mcp_server, content=body, headers=headers).status_code == 400
 
 
 @pytest.mark.parametrize(
@@ -233,7 +278,7 @@ def test_scope_challenge(challenge, expected):
     async def send(message):
         sent.append(message)
 
-    asyncio.run(ScopeChallenge(app, ['a', 'b'])({}, None, send))
+    asyncio.run(ScopeChallenge(app, ['a', 'b'], {}, None)({'type': 'http'}, None, send))
     assert sent[0]['headers'] == [(b'www-authenticate', expected)]
 
 
@@ -253,4 +298,4 @@ def test_signed_in_through_the_flow(boundServer, mcp_server, user):
     redirect = browser.login_and_consent(user['login'], scope=' '.join(SCOPES), resource=mcp_server)
     tokens = exchange(boundServer, browser, redirect)
     assert tokens.status_int == 200, tokens.json
-    assert call_whoami(mcp_server, tokens.json['access_token']).content[0].text == user['login']
+    assert call_tool(mcp_server, tokens.json['access_token']).content[0].text == user['login']

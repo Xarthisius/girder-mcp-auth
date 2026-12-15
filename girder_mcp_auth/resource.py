@@ -7,15 +7,19 @@ token verifier, the ``scope`` those challenges lack, and a Girder client acting 
 """
 
 import hashlib
+import json
 import logging
 
 import httpx2
 from cachetools import TTLCache
 from girder_client import GirderClient
 from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser, RequireAuthMiddleware
 from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.routes import build_resource_metadata_url
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
+from starlette.middleware import Middleware
 
 from .uri import canonical_origin
 
@@ -92,24 +96,49 @@ class IntrospectionVerifier:
 
 
 class ScopeChallenge:
-    """ASGI middleware naming the server's scopes in its ``401``/``403`` challenges, as the MCP spec
-    asks; the SDK leaves ``scope`` out. A client steps up a token missing one only when the ``403``
-    names them (the MCP Inspector; checked in P4)."""
+    """ASGI middleware for scopes: answers a call to a tool whose scopes the token lacks
+    ``403 insufficient_scope``, and names scopes in each ``401``/``403`` challenge, as the MCP
+    spec asks; the SDK checks only the server's scopes, and names none. A client steps up a token
+    only when the ``403`` names the scopes (the MCP Inspector; checked in P4).
 
-    def __init__(self, app, scopes):
+    The scopes named are the token's own plus those the request needs, so a client asking for
+    exactly these (the Inspector does) keeps what it has.
+    """
+
+    def __init__(self, app, scopes, tool_scopes, resource_metadata_url):
         self.app = app
-        self.param = f', scope="{" ".join(scopes)}"'.encode()
+        self.scopes = scopes
+        #: The server's dict, so tools added later count too.
+        self.tool_scopes = tool_scopes
+        self.resource_metadata_url = resource_metadata_url
 
     async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        user = scope.get('user')
+        authenticated = isinstance(user, AuthenticatedUser)
+        granted = list(user.scopes) if authenticated else []
+        needed = list(self.scopes)
+        app = self.app
+        if authenticated and self.tool_scopes and scope['method'] == 'POST':
+            # Read the JSON-RPC message for the tool it calls, then hand it on unread.
+            messages = await _read_request(receive)
+            toolScopes = self.tool_scopes.get(_called_tool(messages), [])
+            needed += [s for s in toolScopes if s not in needed]
+            # The SDK's own check, with this tool's scopes added.
+            app = RequireAuthMiddleware(app, needed, self.resource_metadata_url)
+            receive = _replay(messages, receive)
+        param = f', scope="{" ".join(needed + [s for s in granted if s not in needed])}"'.encode()
+
         async def send_with_scopes(message):
             if message['type'] == 'http.response.start' and message['status'] in (401, 403):
                 message['headers'] = [
-                    (key, value + self.param if self._lacks_scope(key, value) else value)
+                    (key, value + param if self._lacks_scope(key, value) else value)
                     for key, value in message.get('headers', [])
                 ]
             await send(message)
 
-        await self.app(scope, receive, send_with_scopes)
+        await app(scope, receive, send_with_scopes)
 
     @staticmethod
     def _lacks_scope(key, value):
@@ -119,6 +148,34 @@ class ScopeChallenge:
         )
 
 
+async def _read_request(receive):
+    """The ASGI messages of a request's body, up to its last part."""
+    messages = []
+    while True:
+        message = await receive()
+        messages.append(message)
+        if message['type'] != 'http.request' or not message.get('more_body'):
+            return messages
+
+
+def _replay(messages, receive):
+    async def replay():
+        return messages.pop(0) if messages else await receive()
+
+    return replay
+
+
+def _called_tool(messages):
+    """The name of the tool a ``tools/call`` request calls, else None (the SDK refuses what is
+    not valid JSON-RPC)."""
+    try:
+        message = json.loads(b''.join(m.get('body', b'') for m in messages))
+        name = message['params']['name'] if message['method'] == 'tools/call' else None
+    except (ValueError, TypeError, KeyError):
+        return None
+    return name if isinstance(name, str) else None
+
+
 class GirderMCPServer(MCPServer):
     """An ``MCPServer`` whose callers are users of one Girder.
 
@@ -126,8 +183,9 @@ class GirderMCPServer(MCPServer):
         the issuer (mcp-auth D17), compared in canonical form; its API is ``{girder_url}/api/v1``.
     :param resource_url: this MCP endpoint's URL exactly as users enter it; it must be one of the
         Girder's ``mcp_auth.resource_servers``.
-    :param scopes: every scope the tools need. Clients request them all at sign-in, and a token
-        missing one is answered ``403 insufficient_scope``.
+    :param scopes: the scopes every tool needs. Clients request them at sign-in, and a token
+        missing one is answered ``403 insufficient_scope``. A tool needing more names them in
+        ``@server.tool(scopes=[...])``: users are asked for those when a client first calls it.
     :param api_url: where this server reaches Girder's API, when not ``{girder_url}/api/v1`` —
         for example in-cluster (``http://girder:8080/api/v1``), skipping the public proxy.
     """
@@ -135,6 +193,8 @@ class GirderMCPServer(MCPServer):
     def __init__(self, name, *, girder_url, resource_url, scopes, api_url=None, **kwargs):
         self.issuer = canonical_origin(girder_url)
         self.scopes = list(scopes)
+        #: Each tool's scopes beyond ``scopes``, by tool name.
+        self.tool_scopes = {}
         self.api_url = (api_url or f'{girder_url.rstrip("/")}/api/v1').rstrip('/')
         super().__init__(
             name,
@@ -149,9 +209,34 @@ class GirderMCPServer(MCPServer):
             **kwargs,
         )
 
+    def tool(self, name=None, *, scopes=(), **kwargs):
+        """``MCPServer.tool``, with ``scopes`` this tool needs beyond the server's: a client
+        calling it with a token that lacks them is answered ``403 insufficient_scope``, and asks
+        the user for them."""
+        register = super().tool(name, **kwargs)
+
+        def decorator(fn):
+            register(fn)
+            if scopes:
+                self.tool_scopes[name or fn.__name__] = list(scopes)
+            return fn
+
+        return decorator
+
     def streamable_http_app(self, **kwargs):
         app = super().streamable_http_app(**kwargs)
-        app.add_middleware(ScopeChallenge, scopes=self.scopes)
+        # Last, so innermost: after the SDK's middleware has checked the token, and around the
+        # endpoint that answers 401 and 403. add_middleware would put it first.
+        app.user_middleware.append(
+            Middleware(
+                ScopeChallenge,
+                scopes=self.scopes,
+                tool_scopes=self.tool_scopes,
+                resource_metadata_url=build_resource_metadata_url(
+                    self.settings.auth.resource_server_url
+                ),
+            )
+        )
         return app
 
     def girder(self):
