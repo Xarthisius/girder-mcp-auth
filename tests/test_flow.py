@@ -426,13 +426,15 @@ def test_another_account(server, user, admin, provider):
     assert McpGrant().findOne()['userId'] == user['_id']
 
 
-def test_another_account_with_a_password(server, user, admin, provider):
-    """No provider: the browser's session, still the declined account, is not taken again."""
-    Setting().set('oauth.providers_enabled', [])
+@pytest.mark.parametrize('providers', [[], ['fake']])
+def test_declined_session_is_not_taken_again(server, user, admin, provider, providers):
+    """The browser's session, still the declined account, is not taken again: a password user
+    signs in to the site as another account and continues with that session."""
+    Setting().set('oauth.providers_enabled', providers)
     browser = Browser(server, {'girderToken': Token().createToken(admin)['_id']})
     refused = browser.follow(browser.authorize())
-    chooser = browser.consent(refused, decision='switch')
-    assert 'No sign-in provider' in body(chooser)
+    browser.consent(refused, decision='switch')
+    browser.consent(refused, decision='switch')  # again, say after Back: still declined
     requestId = latest_request_id()
 
     again = browser.get(f'/mcp_auth/continue/{requestId}')
@@ -442,6 +444,20 @@ def test_another_account_with_a_password(server, user, admin, provider):
     browser.cookies['girderToken'] = Token().createToken(user)['_id']  # signed in as the user
     page = browser.follow(browser.get(f'/mcp_auth/continue/{requestId}'))
     assert f'act as <strong>{user["login"]}</strong>' in body(page)
+
+
+def test_declined_account_from_the_provider_is_asked_again(server, user, provider):
+    """The provider, still signed in as the declined account, hands it back: no remembered grant
+    connects it without the page."""
+    web = {'client': WEB_CLIENT, 'redirect': WEB_REDIRECT}
+    Browser(server).login_and_consent(user['login'], **web)  # a remembered grant
+    browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
+    resp = browser.consent(browser.sign_in(user['login'], **web), decision='switch')
+    page = browser.follow(
+        browser.follow(browser.provider_callback(resp.headers['Location'], user['login']))
+    )
+    assert page.status_int == 200
+    assert f'Not {user["login"]}?' in body(page)
 
 
 def test_refresh_lifetime_is_capped(server, user, provider):

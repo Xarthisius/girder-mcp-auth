@@ -15,6 +15,8 @@ Optional: ``GIRDER_API_URL`` to reach Girder's API somewhere other than ``$GIRDE
 import os
 from urllib.parse import urlsplit
 
+from mcp.server.auth.middleware.auth_context import get_access_token
+
 from girder_mcp_auth.resource import GirderMCPServer
 
 MCP_URL = os.environ['MCP_URL']
@@ -42,11 +44,10 @@ def whoami() -> dict:
 @mcp.tool()
 def list_my_folders() -> list[dict]:
     """The top-level folders in your Girder account."""
-    girder = mcp.girder()
-    me = girder.get('user/me')
+    userId = get_access_token().subject  # the token names its user: no user/me round trip
     return [
         {'id': folder['_id'], 'name': folder['name'], 'public': folder['public']}
-        for folder in girder.listFolder(me['_id'], 'user')
+        for folder in mcp.girder().listFolder(userId, 'user')
     ]
 
 

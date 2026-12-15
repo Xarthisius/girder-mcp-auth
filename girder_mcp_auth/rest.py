@@ -117,7 +117,7 @@ def _sign_in(doc, client, declined=None):
     to use another one.
     """
     links = flow.provider_links(doc['_id'])
-    if len(links) == 1:
+    if len(links) == 1 and not declined:
         raise cherrypy.HTTPRedirect(links[0][1], 302)
     return pages.render(
         'chooser.html',

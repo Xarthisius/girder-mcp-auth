@@ -103,14 +103,20 @@ def _update(doc, **fields):
 
 
 def set_user(doc, user, fromProvider=False):
-    """Record who is signing in, and whether they just signed in at a provider (D7)."""
-    _update(doc, userId=user['_id'], fromProvider=fromProvider)
+    """Record who is signing in, and whether they just signed in at a provider (D7).
+
+    A provider may hand back the account the user declined (it is still signed in there): that
+    account counts as not chosen, so consent is asked again.
+    """
+    chosen = fromProvider and user['_id'] != doc.get('declinedUserId')
+    _update(doc, userId=user['_id'], fromProvider=chosen)
 
 
 def forget_user(doc):
     """Forget who is signing in, to sign in as someone else. They are remembered as declined, so
     the browser's session, which a web logout can leave live, cannot pick them again (D8)."""
-    _update(doc, userId=None, declinedUserId=doc['userId'])
+    # A second switch (say, after Back) has no account to forget: keep the one declined before.
+    _update(doc, userId=None, declinedUserId=doc['userId'] or doc.get('declinedUserId'))
 
 
 def session_user():

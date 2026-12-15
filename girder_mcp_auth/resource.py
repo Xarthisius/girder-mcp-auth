@@ -25,9 +25,10 @@ logger = logging.getLogger(__name__)
 #: trip. The trade: a revoked token keeps working here this long (mcp-auth D15).
 CACHE_SECONDS = 60
 
-#: HTTP statuses that refuse the introspection request itself, so the token is not a valid one:
-#: Bad Request, Content Too Large, Request Header Fields Too Large.
-REJECTED_REQUEST = {400, 413, 431}
+#: HTTP statuses that refuse the introspection request for its size, so the token is not a valid
+#: one: Content Too Large, Request Header Fields Too Large. Anything else may be a misconfigured
+#: proxy, which must not make valid tokens look invalid.
+REJECTED_REQUEST = {413, 431}
 
 
 class IntrospectionVerifier:
