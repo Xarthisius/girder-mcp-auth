@@ -81,20 +81,22 @@ class McpRateCount(_McpModel):
 
 ALL_MODELS = (McpClient, McpAuthRequest, McpAuthCode, McpGrant, McpRefreshToken, McpRateCount)
 
-#: A DCR client with no grant this long after registering is deleted (D13); so is a cached CIMD
-#: document with no grant this long past its refresh time, by then too stale to use anyway.
+#: A DCR client with no grant this long after registering is deleted (D13).
 UNUSED_CLIENT_LIFETIME = datetime.timedelta(hours=24)
+#: A cached CIMD document with no grant this long past its refresh time is deleted: a day past
+#: ``cimd.STALE_GRACE``, so never one a sign-in could still be using (a test pins the order).
+UNUSED_CIMD_AFTER_REFRESH = datetime.timedelta(days=2)
 
 
 def remove_unused_clients():
     """Delete clients nobody connected, so junk registrations cannot fill the DCR cap and
     fetched client_id URLs do not pile up (R6)."""
-    cutoff = datetime.datetime.now(datetime.UTC) - UNUSED_CLIENT_LIFETIME
+    now = datetime.datetime.now(datetime.UTC)
     McpClient().removeWithQuery(
         {
             '$or': [
-                {'source': 'dcr', 'created': {'$lt': cutoff}},
-                {'source': 'cimd', 'refreshAt': {'$lt': cutoff}},
+                {'source': 'dcr', 'created': {'$lt': now - UNUSED_CLIENT_LIFETIME}},
+                {'source': 'cimd', 'refreshAt': {'$lt': now - UNUSED_CIMD_AFTER_REFRESH}},
             ],
             'clientId': {'$nin': McpGrant().collection.distinct('clientId')},
         }

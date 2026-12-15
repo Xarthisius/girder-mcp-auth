@@ -432,8 +432,9 @@ class McpAuth(Resource):
     )
     def status(self):
         issuer = get_issuer()
+        problems = [continue_allowlist_problem(), ratelimit.proxy_problem()]
         return {
             'issuer': issuer,
             'continuePrefix': f'{api_url(issuer)}/continue' if issuer else None,
-            'problem': continue_allowlist_problem(),
+            'problems': [p for p in problems if p],
         }

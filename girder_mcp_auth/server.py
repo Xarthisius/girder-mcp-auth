@@ -175,10 +175,10 @@ def query_client(client_id):
         return None
     if cimd.is_cimd_client_id(client_id):
         try:
-            # Only /authorize fetches a client_id URL; every real client passes it first, so
-            # /token and /revoke use the cached document and cannot be made to fetch (R6).
-            fetch = getattr(cherrypy.request, 'mcp_fetch_clients', False)
-            return Client(cimd.load_client(client_id, fetch=fetch))
+            # Only /authorize fetches a client_id URL it has not seen: every real client passes
+            # it first, so /token and /revoke cannot be made to fetch arbitrary URLs (R6).
+            unknown = getattr(cherrypy.request, 'mcp_fetch_clients', False)
+            return Client(cimd.load_client(client_id, fetch_unknown=unknown))
         except cimd.CimdError as e:
             raise InvalidClientError(description=str(e)) from None
     doc = McpClient().findOne({'clientId': client_id, 'source': 'dcr'})

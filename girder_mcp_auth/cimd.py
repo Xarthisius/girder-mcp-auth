@@ -120,17 +120,15 @@ def validate_document(url, doc):
     }
 
 
-def load_client(url, fetch=True):
+def load_client(url, fetch_unknown=True):
     """Return the cached or freshly fetched ``McpClient`` document for a CIMD ``client_id``.
 
-    With ``fetch=False``, only a cached document, however stale. Raises ``CimdError`` when no
-    usable document is available.
+    With ``fetch_unknown=False``, a URL not cached yet is refused instead of fetched; a cached
+    one is still refreshed as usual. Raises ``CimdError`` when no usable document is available.
     """
     now = datetime.datetime.now(datetime.UTC)
     cached = McpClient().findOne({'clientId': url, 'source': 'cimd'})
-    if not fetch:
-        if cached:
-            return cached
+    if not cached and not fetch_unknown:
         raise CimdError('Unknown client. Sign in again.')
     if cached and cached['refreshAt'] > now:
         return cached

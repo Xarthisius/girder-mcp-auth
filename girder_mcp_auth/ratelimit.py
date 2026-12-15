@@ -1,23 +1,83 @@
-"""Per-client-IP request limits for the unauthenticated endpoints that create state (R6, R7).
-
-The client IP is ``cherrypy.request.remote.ip``, which Girder takes from ``X-Forwarded-For``
-(it turns on CherryPy's proxy tool): the proxy in front of Girder must replace that header,
-not pass a client's own through. Traefik does so for clients it does not trust.
-"""
+"""Per-client-IP request limits for the unauthenticated endpoints that create state (R6, R7)."""
 
 import datetime
+import ipaddress
 import time
 
 import cherrypy
+from girder.models.setting import Setting
 from pymongo import ReturnDocument
 
 from .models import McpRateCount
+from .settings import PluginSettings
 
 WINDOW = 3600
 
 
+def client_address(forwarded, peer, proxies):
+    """The client's address, as the outermost of ``proxies`` trusted proxies saw it.
+
+    Each proxy appends the address it received from to ``X-Forwarded-For``, so counting
+    ``proxies`` entries in from the right of ``forwarded + [peer]`` skips the proxies' own and
+    lands on one no client can forge. Not Girder's ``remote.ip``: that is the *leftmost* entry,
+    which a client sets at will.
+    """
+    chain = [a.strip() for a in forwarded.split(',') if a.strip()] if forwarded else []
+    chain.append(peer)
+    return chain[max(len(chain) - 1 - proxies, 0)]
+
+
+def _bucket(address):
+    """The unit a limit counts: an IPv6 client usually has a whole /64 to pick addresses from."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if ip.version == 6:
+        return str(ipaddress.ip_network(f'{ip}/64', strict=False))
+    return str(ip)
+
+
+def _request_address():
+    request = cherrypy.request
+    return client_address(
+        request.headers.get('X-Forwarded-For'),
+        # The socket peer, from Girder's ASGI bridge; remote.ip is already the leftmost
+        # X-Forwarded-For entry, so only a fallback (pytest-girder's requests have no environ).
+        getattr(request, 'wsgi_environ', {}).get('REMOTE_ADDR') or request.remote.ip,
+        Setting().get(PluginSettings.PROXY_COUNT),
+    )
+
+
+def proxy_problem():
+    """Why this (admin's) request suggests ``mcp_auth.proxy_count`` is wrong, or None.
+
+    Too few ``X-Forwarded-For`` entries: the proxy sets none, so every client would share its
+    address and one could exhaust a limit for all. Entries but no proxy configured: every client
+    would share the proxy's address.
+    """
+    forwarded = cherrypy.request.headers.get('X-Forwarded-For')
+    entries = len([a for a in forwarded.split(',') if a.strip()]) if forwarded else 0
+    proxies = Setting().get(PluginSettings.PROXY_COUNT)
+    if entries < proxies:
+        return (
+            'Requests reach Girder with %d X-Forwarded-For address(es), but %s says %d '
+            'proxies are in front of it: the rate limits cannot tell clients apart. Make the '
+            'proxy set X-Forwarded-For, or lower %s.'
+            % (entries, PluginSettings.PROXY_COUNT, proxies, PluginSettings.PROXY_COUNT)
+        )
+    if entries and not proxies:
+        return (
+            'Requests reach Girder through a proxy (they carry X-Forwarded-For), but %s is 0: '
+            'the rate limits see every client as the proxy. Set it to the number of proxies.'
+            % PluginSettings.PROXY_COUNT
+        )
+    return None
+
+
 def over_limit(name, limit):
-    """Count this request against ``name``; True once this IP made more than ``limit`` this hour.
+    """Count this request against ``name``; True once this client made more than ``limit``
+    this hour.
 
     A ``limit`` of 0 turns the limit off. Fixed hourly windows: simple, and a burst across a
     window boundary can reach twice the limit, which is fine for what these bound.
@@ -26,7 +86,7 @@ def over_limit(name, limit):
         return False
     window = int(time.time()) // WINDOW
     doc = McpRateCount().collection.find_one_and_update(
-        {'_id': f'{name}:{cherrypy.request.remote.ip}:{window}'},
+        {'_id': f'{name}:{_bucket(_request_address())}:{window}'},
         {
             '$inc': {'count': 1},
             '$setOnInsert': {

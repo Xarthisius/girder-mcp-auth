@@ -80,7 +80,7 @@ class TestAllowlist:
         status = server.request('/mcp_auth/status', user=admin).json
         assert status['issuer'] == 'https://girder.example.org'
         assert status['continuePrefix'] == CONTINUE
-        assert CONTINUE in status['problem']
+        assert any(CONTINUE in p for p in status['problems'])
         assert server.request('/mcp_auth/status', user=user).status_int == 403
 
 
