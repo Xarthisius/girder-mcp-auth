@@ -21,15 +21,16 @@
 
 - **State right now:** P2 done (2026-12-14): the whole authorization server works
   in tests — CIMD/DCR clients, provider or session login, consent, code + PKCE, refresh
-  rotation with reuse detection, revocation, grant management, user-removal cleanup. P3's code is
-  done (2026-12-14, 146 tests pass): `girder_mcp_auth.resource` and `examples/whoami_server.py`,
-  tested end to end against a real Girder and a real MCP server; only its evidence run with the
-  MCP Inspector is outstanding. Not yet exercised by a real MCP client (P4). A security review of P1–P2
+  rotation with reuse detection, revocation, grant management, user-removal cleanup. P3 done
+  (2026-12-14): `girder_mcp_auth.resource` and `examples/whoami_server.py` (also an image,
+  `examples/Dockerfile`), tested end to end in CI and run through the MCP Inspector on
+  `deploy-dev` — register, sign in, consent, token, tool calls. Claude Code and claude.ai not yet
+  tried (P4). A security review of P1–P2
   (2026-12-14, two rounds) fixed token-lifecycle races, decommissioned resources and scopes,
   a cookie bomb and DCR exhaustion; what it left for later is under
   [Security review](#security-review-2026-12-14).
-- **Next action:** run the example server through the MCP Inspector against a Girder with the
-  plugin (P3's evidence; also settles R14, CORS), then P4.
+- **Next action:** P4 — the real-client matrix. Claude Code against `deploy-dev` first (local is
+  enough); claude.ai needs a publicly reachable host or a tunnel (P0.1).
 - **Conventions:** `CLAUDE.md` — ease of understanding first, use libraries, less code.
 - **Blocked on:** nothing.
 - **Minimum Girder version: 5.0.25** — the first release with the OAuth plugin's
@@ -203,7 +204,7 @@ Left out of the first plan, on purpose (P4 checks the first two):
 | P0 | **Verify the assumptions** (list below) | **done** 2026-12-14 | each item answered here with source/measurement |
 | P1 | Plugin skeleton: collections + indexes, settings, scope registry (D4), metadata endpoint at host root, self-introspection (D15), allowlist check at load | **done** 2026-12-14 | 66 tests, 97% line coverage; metadata passes authlib's RFC 8414 + 9207 validators (`tests/test_metadata.py`), and both it and introspection answer through Girder's real ASGI app (`asgiBoundServer`) |
 | P2 | Flows: registration, authorize → login (D8: session cookie, provider chooser, `auth_callback.after` hook) → consent with browser binding (D14), token (code + PKCE, refresh rotation + reuse detection, `verifyLogin` on refresh), revocation, user-removal cleanup (D16); CIMD fetch (D13), `iss` (D17), `resource` binding (D18) | **done** 2026-12-14 (`tests/test_flow.py`, `test_registration.py`, `test_cimd.py`; 119 tests, 94% lines) | pytest-girder tests drive the full flow with a fake OAuth provider, including: the D14 attack fails; no `Token` is minted during login; existing web session survives; `state` format test; disabled user cannot refresh |
-| P3 | Resource library + example server | code done 2026-12-14 (`tests/test_resource.py`, incl. a token from the real flow calling a tool); Inspector run pending | example server passes the MCP Inspector's auth flow end-to-end |
+| P3 | Resource library + example server | **done** 2026-12-14 | `tests/test_resource.py` (real Girder + real MCP server, incl. a token from the full flow calling a tool); the web MCP Inspector against `deploy-dev` (example image behind Traefik, Girder at `girder.local.xarthisius.xyz`): DCR, provider sign-in as a non-admin, consent, token, `whoami` and `list_my_folders` work |
 | P4 | Real-client matrix on a `deploy-dev` (claude.ai needs a publicly reachable one, see P0.1): claude.ai custom connector, Claude Code, MCP Inspector (+ any other client a project names) | not started | a table here: client × {discover, register, login, call, refresh, step-up, revoke}, plus: does each send `resource` (D18), and claude.ai's CIMD `client_id` |
 | P5 | Grants UI (Girder web-client plugin page, following the "`girder` global, no runtime import of `@girder/core`" rule) + admin settings page | not started | a user can see and revoke a client; a revoked client's next call is 401 within the cache window |
 | P6 | Hardening: rate limits, DCR caps + GC and CIMD SSRF guard (D13), audit log of grant/revoke/refresh-reuse events, threat-model review against the MCP spec's security-best-practices page | not started | review notes here |
@@ -344,7 +345,7 @@ Left for later:
 | R7 | `mcp_auth.dcr_rate_limit` can be set but is not enforced, so an admin may believe they are protected. Garbage collection now keeps the cap from closing DCR for good, but a burst still closes it for up to 24 h. Per-IP needs the client IP: behind a proxy `remote.ip` is the proxy's, so the limit depends on trusting `X-Forwarded-For`. | Enforce it in P6 (with a trusted-proxy setting), or drop the setting until then. | P6 |
 | R9 | Disabling the plugin revokes nothing: live MCP tokens keep working against `/api/v1` directly (D10) until they expire (≤ access-token lifetime). | Say so in the adopter/admin docs. | P7 |
 | R13 | D14 falls to cookie tossing: anyone who can set a cookie for this host (a compromised sibling subdomain, or plain-http injection without HSTS) can plant a browser ID they also hold. The `__Host-` prefix would stop it but requires `Path=/` and `Secure`. | Consider `__Host-` with `Path=/` on https deployments; recommend HSTS in the README. | P6 |
-| R14 | `/token`, `/revoke` and `/register` send no CORS headers of their own (only the metadata document does), so the browser build of the Inspector likely cannot call them. Girder's CORS is deployment-wide and empty by default; setting `core.cors.allow_origin` would fix it but also sends `Access-Control-Allow-Credentials: true` for the whole API, so adopters should not be told to. Preflight `OPTIONS` is answered by Girder's `Resource.OPTIONS`, which reads the same setting. | Check against the browser Inspector; if needed, `Access-Control-Allow-Origin: *` without credentials on those three endpoints and an `OPTIONS` override on `McpAuth` (all three are credential-less, like the metadata). | before P4 |
+| R14 | `/token`, `/revoke` and `/register` send no CORS headers of their own (only the metadata document does). **Not needed by the web MCP Inspector** (P3 run, 2026-12-14): Girder's log shows its `/register` and `/token` calls coming from its Node backend (`undici`), only `/authorize` and consent from the browser. A client that calls them from page JavaScript would need them; Girder's own `core.cors.allow_origin` is the wrong fix (it sends `Access-Control-Allow-Credentials: true` for the whole API). | If a P4 client needs it: `Access-Control-Allow-Origin: *` without credentials on those three endpoints and an `OPTIONS` override on `McpAuth`. | P4, if seen |
 | R11 | Refresh reuse now also catches a benign double refresh by a buggy client, which then must re-consent. Inherent to D5. | Watch for it in P4; no change planned. | P4 |
 
 ## What shipped
@@ -359,7 +360,8 @@ Nothing released. Built so far:
   `flow.py` (pending request, browser cookie, session user, OAuth state, callback hook), `rest.py`
   (`authorize`, `continue`, `consent`, `token`, `revoke`, `register`, `introspect`, `grants`),
   `pages.py` + `templates/` (Jinja2, autoescaped, CSP, no framing).
-- P3 — `resource.py` (`GirderMCPServer`, `IntrospectionVerifier`), `examples/whoami_server.py`.
+- P3 — `resource.py` (`GirderMCPServer`, `IntrospectionVerifier`), `examples/whoami_server.py`,
+  `examples/Dockerfile`.
 
 ## What was verified, and how
 
