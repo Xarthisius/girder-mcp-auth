@@ -1,0 +1,56 @@
+.g-config-breadcrumb-container
+p.
+  Let MCP clients such as Claude connect to MCP servers on this site, with the access each user
+  approves.
+if status.problem
+  .alert.alert-warning.g-mcp-auth-problem= status.problem
+form#g-mcp-auth-settings-form(role="form")
+  .checkbox
+    label
+      input#g-mcp-auth-enabled(type="checkbox", checked=settings['mcp_auth.enabled'])
+      |  Enabled
+  .form-group
+    label.control-label(for="g-mcp-auth-issuer") Issuer
+    input#g-mcp-auth-issuer.form-control.input-sm(
+      type="text", value=settings['mcp_auth.issuer'], placeholder=status.issuer || 'https://girder.example.org')
+    p.help-block.
+      This site's origin as MCP clients see it. Leave empty to use the server root's origin. The
+      OAuth plugin's allowed redirects must include #[code= status.continuePrefix || '<issuer>/api/v1/mcp_auth/continue'].
+  .form-group
+    label.control-label(for="g-mcp-auth-resource-servers") MCP servers
+    textarea#g-mcp-auth-resource-servers.form-control(rows="4", placeholder="https://mcp.example.org/mcp Example MCP server")
+      = servers
+    p.help-block.
+      One per line: the server's URL exactly as users enter it in their MCP client, then a name
+      shown to users. Tokens are only issued for these servers.
+  .row
+    .form-group.col-sm-4
+      label.control-label(for="g-mcp-auth-access-lifetime") Access token lifetime (seconds)
+      input#g-mcp-auth-access-lifetime.form-control.input-sm(
+        type="number", min="60", value=settings['mcp_auth.access_token_lifetime'])
+    .form-group.col-sm-4
+      label.control-label(for="g-mcp-auth-refresh-lifetime") Refresh token lifetime (days)
+      input#g-mcp-auth-refresh-lifetime.form-control.input-sm(
+        type="number", min="1", value=settings['mcp_auth.refresh_token_lifetime'])
+    .form-group.col-sm-4
+      label.control-label(for="g-mcp-auth-refresh-max-lifetime") Sign in again after (days)
+      input#g-mcp-auth-refresh-max-lifetime.form-control.input-sm(
+        type="number", min="1", value=settings['mcp_auth.refresh_token_max_lifetime'])
+  .checkbox
+    label
+      input#g-mcp-auth-dcr-enabled(type="checkbox", checked=settings['mcp_auth.dcr_enabled'])
+      |  Allow dynamic client registration (needed by the MCP Inspector; Claude does not use it)
+  .form-group
+    label.control-label(for="g-mcp-auth-dcr-max-clients") Most dynamically registered clients
+    input#g-mcp-auth-dcr-max-clients.form-control.input-sm(
+      type="number", min="0", value=settings['mcp_auth.dcr_max_clients'])
+  .checkbox
+    label
+      input#g-mcp-auth-allow-data-own(type="checkbox", checked=settings['mcp_auth.allow_data_own'])
+      |  Offer the "share your data" scope (lets clients change who can access a user's data)
+  .checkbox
+    label
+      input#g-mcp-auth-allow-admins(type="checkbox", checked=settings['mcp_auth.allow_admins'])
+      |  Let site administrators connect MCP clients (their tokens reach every folder on the site)
+  p#g-mcp-auth-error-message.g-validation-failed-message
+  input.btn.btn-sm.btn-primary(type="submit", value="Save")

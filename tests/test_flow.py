@@ -532,7 +532,9 @@ def test_grants_list_and_disconnect(server, user, provider):
     grants = server.request('/mcp_auth/grants', user=user).json
     assert len(grants) == 1
     assert grants[0]['clientName'] == 'Example CLI'
+    assert grants[0]['clientHost'] == 'cli.example'  # the name never stands alone (R4)
     assert grants[0]['resourceName'] == 'Example MCP'
+    assert grants[0]['scopeNames'] == ['Read your data']
     # An MCP token cannot manage grants.
     assert server.request('/mcp_auth/grants', token=tokens['access_token']).status_int == 401
 

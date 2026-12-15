@@ -1,54 +1,16 @@
 import logging
+from pathlib import Path
 
 from girder import events
-from girder.models.setting import Setting
 from girder.models.token import Token
-from girder.plugin import GirderPlugin, getPlugin
-from girder_oauth.rest import OAuth
-from girder_oauth.settings import PluginSettings as OAuthSettings
+from girder.plugin import GirderPlugin, getPlugin, registerPluginStaticContent
 
 from . import flow, metadata, rest
 from .models import ALL_MODELS, McpAuthCode, McpAuthRequest, McpGrant, McpRefreshToken
 from .scopes import _registerCoreScopes
-from .settings import PluginSettings, api_url, get_issuer
+from .settings import continue_allowlist_problem
 
 logger = logging.getLogger(__name__)
-
-
-def check_continue_allowlist():
-    """Log an error unless the OAuth plugin may redirect back to ``/continue`` (mcp-auth D8).
-
-    Returns True when the deployment is configured correctly.
-    """
-    if not Setting().get(PluginSettings.ENABLED):
-        return True
-    issuer = get_issuer()
-    if not issuer:
-        logger.error(
-            'mcp_auth is enabled but has no issuer: set %s, or core.server_root.',
-            PluginSettings.ISSUER,
-        )
-        return False
-    prefix = f'{api_url(issuer)}/continue'
-    allowed = Setting().get(OAuthSettings.ALLOWED_REDIRECTS)
-    if not allowed:
-        # Our flow would work, but every other OAuth redirect on the deployment stays open.
-        logger.error(
-            '%s is empty, so OAuth logins accept any redirect target. Add %s to it, and the '
-            'prefixes your other clients use.',
-            OAuthSettings.ALLOWED_REDIRECTS,
-            prefix,
-        )
-        return False
-    # The OAuth plugin's own matcher, so this check means exactly what its check will.
-    if not any(OAuth._redirectIsAllowed(f'{prefix}/requestId', entry) for entry in allowed):
-        logger.error(
-            'MCP logins through an OAuth provider will be refused: add %s to %s.',
-            prefix,
-            OAuthSettings.ALLOWED_REDIRECTS,
-        )
-        return False
-    return True
 
 
 def remove_user_data(event):
@@ -79,4 +41,14 @@ class McpAuthPlugin(GirderPlugin):
         events.bind('oauth.auth_callback.after', 'mcp_auth', flow.on_oauth_callback)
         events.bind('model.user.remove', 'mcp_auth', remove_user_data)
 
-        check_continue_allowlist()
+        # The grants tab and the admin page (P5). The bundle is built from web_client/.
+        registerPluginStaticContent(
+            plugin='mcp_auth',
+            css=[],
+            js=['/girder-plugin-mcp-auth.umd.cjs'],
+            staticDir=Path(__file__).parent / 'web_client' / 'dist',
+            tree=info['serverRoot'],
+        )
+
+        if problem := continue_allowlist_problem():
+            logger.error(problem)
