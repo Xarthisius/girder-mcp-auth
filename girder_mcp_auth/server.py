@@ -204,8 +204,6 @@ def check_resource(request, redirect_uri=None):
     servers = resource_servers()
     resource = request.payload.data.get('resource')
     if not resource:
-        if len(servers) == 1:
-            return next(iter(servers))
         raise InvalidTargetError('The resource parameter is required.', **ctx)
     try:
         resource = canonical_resource(resource)

@@ -222,6 +222,7 @@ def test_untrusted_redirect_errors_stay_here(server, overrides, reason):
         ({'scope': 'core.user_auth'}, 'invalid_scope'),
         ({'scope': 'core.data.own'}, 'invalid_scope'),  # not offered by default
         ({'resource': 'https://other.example/mcp'}, 'invalid_target'),
+        ({'resource': None}, 'invalid_target'),  # required, even with one resource server (D18)
         ({'response_type': 'token'}, 'unsupported_response_type'),
     ],
 )
