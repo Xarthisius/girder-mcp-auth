@@ -50,9 +50,8 @@ def test_metadata(enabled):
     assert doc['token_endpoint_auth_methods_supported'] == ['none']
     assert doc['client_id_metadata_document_supported'] is True
     assert doc['authorization_response_iss_parameter_supported'] is True
-    assert 'offline_access' not in doc['scopes_supported']
-    assert 'core.user_auth' not in doc['scopes_supported']
-    assert doc['scopes_supported'] == ['core.data.read', 'core.data.write', 'core.user_info.read']
+    # Claude Code would ask for all of them at sign-in, not the resource's (D27).
+    assert 'scopes_supported' not in doc
 
 
 def test_dcr_off_drops_registration_endpoint(enabled):
