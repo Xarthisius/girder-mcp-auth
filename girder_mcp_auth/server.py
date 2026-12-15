@@ -346,7 +346,7 @@ class RefreshTokenGrant(grants.RefreshTokenGrant):
             spent = McpRefreshToken().findOne(live)
             if spent:
                 # A spent token presented again: one of the two holders is not the client (D5).
-                revoke_grant(spent['grantId'])
+                revoke_grants([spent['grantId']])
                 audit(
                     'refresh_reuse',
                     grantId=spent['grantId'],
@@ -374,7 +374,7 @@ class RefreshTokenGrant(grants.RefreshTokenGrant):
                 raise AccessException('Administrators cannot use MCP clients here (D20).')
         except AccessException as e:
             # Core never checks status per request; this is where a disabled user stops (D16).
-            revoke_grant(refresh_token['grantId'])
+            revoke_grants([refresh_token['grantId']])
             audit(
                 'refresh_refused',
                 grantId=refresh_token['grantId'],
@@ -392,20 +392,20 @@ class RefreshTokenGrant(grants.RefreshTokenGrant):
 # --- grant and token lifecycle -------------------------------------------------------------------
 
 
-def revoke_grant_tokens(grantId):
-    """Delete every access and refresh token issued under a grant; the consent stays."""
-    Token().removeWithQuery({'mcp.grantId': grantId})
-    McpRefreshToken().removeWithQuery({'grantId': grantId})
+def revoke_grant_tokens(grantIds):
+    """Delete every access and refresh token issued under these grants; the consent stays."""
+    Token().removeWithQuery({'mcp.grantId': {'$in': grantIds}})
+    McpRefreshToken().removeWithQuery({'grantId': {'$in': grantIds}})
 
 
-def revoke_grant(grantId):
-    """Delete a grant: its consent and every token issued under it (D7).
+def revoke_grants(grantIds):
+    """Delete grants: their consent and every token issued under them (D7).
 
-    The grant goes first, so a token request racing this either finds it gone (``save_token``)
-    or has its tokens swept here.
+    The grants go first, so a token request racing this either finds its grant gone
+    (``save_token``) or has its tokens swept here.
     """
-    McpGrant().removeWithQuery({'_id': grantId})
-    revoke_grant_tokens(grantId)
+    McpGrant().removeWithQuery({'_id': {'$in': grantIds}})
+    revoke_grant_tokens(grantIds)
 
 
 def record_grant(user, client, resource, scopes):
@@ -493,7 +493,7 @@ class Server(AuthorizationServer):
         # a chain the user can no longer see or revoke.
         result = McpGrant().update({'_id': request.mcp_grant_id}, {'$set': {'lastUsed': now}})
         if not result.matched_count:
-            revoke_grant_tokens(request.mcp_grant_id)
+            revoke_grant_tokens([request.mcp_grant_id])
             raise InvalidGrantError('The grant has been revoked.')
 
     def create_oauth2_request(self, request):

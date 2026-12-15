@@ -371,11 +371,11 @@ def test_racing_refreshes_cannot_both_succeed(server, user, provider, monkeypatc
 
 
 def test_refresh_racing_a_disconnect_leaves_nothing(server, user, provider, monkeypatch):
-    from girder_mcp_auth.server import revoke_grant
+    from girder_mcp_auth.server import revoke_grants
 
     tokens = issue_tokens(server, user)
     grantId = McpGrant().findOne()['_id']
-    during_refresh(monkeypatch, lambda: revoke_grant(grantId))
+    during_refresh(monkeypatch, lambda: revoke_grants([grantId]))
 
     assert refresh(server, tokens['refresh_token']).json['error'] == 'invalid_grant'
     assert McpRefreshToken().find().count() == 0

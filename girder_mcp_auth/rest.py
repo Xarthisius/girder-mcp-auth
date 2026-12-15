@@ -29,7 +29,7 @@ from .server import (
     build_server,
     record_grant,
     resource_servers,
-    revoke_grant,
+    revoke_grants,
 )
 from .settings import (
     PluginSettings,
@@ -440,7 +440,7 @@ class McpAuth(Resource):
         user = self.getCurrentUser()
         if grant['userId'] != user['_id'] and not user['admin']:
             raise AccessException('This grant belongs to another user.')
-        revoke_grant(grant['_id'])
+        revoke_grants([grant['_id']])
         # By the grant's user or an admin: the audit record's own userId says which.
         audit(
             'grant_disconnect',

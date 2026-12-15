@@ -8,7 +8,7 @@ from girder.plugin import GirderPlugin, getPlugin, registerPluginStaticContent
 from . import flow, metadata, ratelimit, rest
 from .models import ALL_MODELS, McpAuthCode, McpAuthRequest, McpGrant, McpRefreshToken
 from .scopes import _registerCoreScopes
-from .server import revoke_grant
+from .server import revoke_grants
 from .settings import PluginSettings, client_allowed, continue_allowlist_problem
 
 logger = logging.getLogger(__name__)
@@ -20,11 +20,13 @@ def disconnect_unlisted_clients(event):
     would keep working against /api/v1 until they expire; and listing the host again must not
     bring them back without the user.
     """
-    if event.info['key'] != PluginSettings.CLIENT_HOSTS:
-        return
-    for grant in McpGrant().find({}, fields=['clientId']):
-        if not client_allowed(grant['clientId']):
-            revoke_grant(grant['_id'])
+    hosts = event.info['value']  # as saved, so validated
+    if event.info['key'] != PluginSettings.CLIENT_HOSTS or not hosts:
+        return  # another setting, or no list: every client is allowed
+    grants = McpGrant().collection
+    unlisted = [c for c in grants.distinct('clientId') if not client_allowed(c, hosts)]
+    if unlisted:
+        revoke_grants(grants.distinct('_id', {'clientId': {'$in': unlisted}}))
 
 
 def remove_user_data(event):

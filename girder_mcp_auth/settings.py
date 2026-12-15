@@ -233,12 +233,13 @@ def _validateClientHosts(doc):
     doc['value'] = result
 
 
-def client_allowed(clientId):
+def client_allowed(clientId, hosts=None):
     """Whether a client may connect: any while ``mcp_auth.client_hosts`` is empty, else only a
     CIMD client from a listed host (mcp-auth D25): not a DCR client, which has no host, nor one
-    whose URL names a port, which no entry does.
+    whose URL names a port, which no entry does. ``hosts``: the list, if already read.
     """
-    hosts = Setting().get(PluginSettings.CLIENT_HOSTS)
+    if hosts is None:
+        hosts = Setting().get(PluginSettings.CLIENT_HOSTS)
     if not hosts:
         return True
     host = cimd.client_host(clientId)
