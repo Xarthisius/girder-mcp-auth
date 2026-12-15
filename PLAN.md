@@ -31,7 +31,8 @@
   per-IP rate limits on `/register` and `/authorize` keyed on the address the outermost trusted
   proxy saw (`proxy_count`), and R6/R7 closed (PR #7); audit events through Girder's `auditLogger`
   (2026-12-15, `ratelimit.audit`, PR #9); R13, the `__Host-` browser cookie (PR #10); and the
-  [threat-model review](#p6--threat-model-review), which closed R11 and R14. A security review of
+  [threat-model review](#p6--threat-model-review), which closed R11 and R14; its open choices are
+  all built (D19 revised, D25, D26 per-tool scopes). A security review of
   P1–P2 (2026-12-14, two rounds) fixed token-lifecycle races, decommissioned resources and scopes, a
   cookie bomb and DCR exhaustion; what it left for later is under [Security
   review](#security-review-2026-12-14).
@@ -39,8 +40,9 @@
   it needs a publicly reachable host or a tunnel (P0.1); record claude.ai's CIMD `client_id`,
   whether it sends `resource` (then remove D18's lenient case), step-up and revocation. Then
   **P7**: a versioned package, the adopter README (R9, HSTS, unscoped endpoints answering
-  anonymously, state handles bound to the token's user), SIVACOR on `deploy-dev`. The review's
-  [open choices](#p6--threat-model-review) wait for an adopter that needs them.
+  anonymously, state handles bound to the token's user, per-tool scopes), SIVACOR on `deploy-dev`.
+  D26's step-up passed with Claude Code; check the Inspector, and whether dropping the AS
+  metadata's `scopes_supported` makes Claude Code's first sign-in ask only for the `401`'s scopes.
 - **Working on `deploy-dev`:** its `wt_girder` runs this checkout (`/girder-plugins/06-girder-mcp-auth`)
   with hot reload, so a half-applied multi-file edit crashes it, and the restart rebuilds
   `web_client/` as root (then `chown` it back). Keep every intermediate state importable. After
@@ -124,6 +126,7 @@ Never renumber; code comments cite these as `mcp-auth D3` (this repo has no plan
 | D19 | **The consent page shows the full redirect URI, and warns, naming its host, when the requested redirect URI is loopback** (the same test that makes D7 always ask). Refresh tokens are issued to any client whose `grant_types` include `refresh_token`; `offline_access` is not listed in `scopes_supported`. A spent or unknown refresh token gets `invalid_grant`. | Host display is a spec MUST, and the Security Best Practices ask a consent page for the whole registered URI (P6 review §1) — which includes the host, and for a loopback client the port the code goes to; the loopback warning a SHOULD, because CIMD cannot stop `localhost` impersonation. Judging the requested URI rather than all declared ones is stricter: a client that also declares an https URI is still warned about when it uses its loopback one. Listing `offline_access` makes Claude and the SDK add it (and can force `prompt=consent`); the spec says not to put it in the resource's scopes. Claude treats only `invalid_grant` as "sign in again". | 2026-12-14, rev. 2026-12-14, 2026-12-15 |
 | D20 | **Site administrators cannot connect MCP clients unless `mcp_auth.allow_admins` is on (default off).** An admin reaching consent gets a page naming the account, with **Use another account** and **Cancel**; Cancel sends the client `access_denied` ("Administrators cannot connect MCP clients on this site.") without the login, which a client the user never approved must not learn; a refresh for an admin fails and revokes the grant, as for a disabled user (D16); introspection reports an admin's token inactive. Turning the setting off therefore ends existing admin connections within the resource library's cache window. | D3 narrows *what* a token does, not *whose data*: Girder's access checks pass admins through every ACL, so `core.data.read`/`write` from an admin reach every folder on the deployment, and a leaked admin token is far worse than a user's. A deployment that wants admin agents opts in. | 2026-12-14 |
 | D25 | **A deployment can admit only clients from the hosts it lists** (`mcp_auth.client_hosts`, empty by default: any client). An entry is a host, matched exactly (`claude.ai` admits `https://claude.ai/…`, not `sub.claude.ai`), or `*.` and a host, its subdomains only (`*.example.org` admits `lab.example.org`, not `example.org`); a client ID naming a port matches no entry (`cimd.client_host`). The check runs in `query_client`, so before any CIMD fetch and on every endpoint. A non-empty list **closes DCR** whatever `dcr_enabled` says — a DCR client's ID has no host — and drops `registration_endpoint` from the metadata. Taking a host off the list **disconnects its clients**: saving the setting deletes their grants, hence every access and refresh token (`plugin.disconnect_unlisted_clients` on `model.setting.save.after`), so they stop at once — against `/api/v1` too, where an access token is an ordinary Girder token — and listing the host again brings nothing back without the user. While a list is set, the admin page shows DCR off and keeps the saved choice. | Two kinds of adopter: an open research platform (SIVACOR) lets any MCP client ask its users, with the consent page as the check (P6 review §10); others need full control of where agents come from. Wildcards only when written, so an entry never admits more than it says. With DCR open the set would not be closed (anyone can register), so the list closes it rather than leaving a second switch to forget; the MCP Inspector then needs a CIMD URL. Removal as a kill switch: refusing at introspection alone would leave the tokens working against Girder for up to the access-token lifetime (D10), and the grants ready to revive. | 2026-12-15 |
+| D26 | **A tool can need scopes beyond its server's**: `@server.tool(scopes=[…])` in the resource library. Sign-in asks only for the server's `scopes`; a `tools/call` of such a tool with a token lacking them is answered `403 insufficient_scope` naming the tool's scopes and the token's, so the client re-authorizes for them all (the plugin widens the grant) and retries. `ScopeChallenge` reads the JSON-RPC body of an authenticated `POST` for the tool's name, runs the SDK's own `RequireAuthMiddleware` with the scopes added, and replays the body to the SDK; it sits innermost (`app.user_middleware.append`), after the SDK has checked the token and around the endpoint that answers. The PRM's `scopes_supported` still lists only the server's scopes (the SDK sets it from `required_scopes`). The example server's `list_my_folders` needs `core.data.read` this way. **Claude Code 2.1.311 (deploy-dev, 2026-12-15):** on the `403` it asks the user "needs additional permissions… Re-authenticate now?", re-authorizes for exactly the challenge's scopes, and retries the call; it did not revoke its old tokens this time (they expire). But its *first* sign-in asked for every scope in the AS metadata's `scopes_supported` (`core.data.write` too, which nothing here needs), not the `401`'s `scope`, so for Claude Code per-tool scopes do not narrow the first consent. | A server with broad tools (writing, sharing) need not ask every user for them at sign-in. The `403` must happen at HTTP: a JSON-RPC error inside a `200` does not make clients step up. Naming the token's scopes too keeps what the client has, since the Inspector asks for exactly the challenge's scopes. Buffering the body costs nothing the SDK does not already do, and only for authenticated callers of a server with such tools. | 2026-12-15 |
 
 ## Endpoints the plugin adds
 
@@ -253,18 +256,16 @@ does most of a resource server; the module adds what is Girder-specific, about 1
   synchronous client is fine there.
 - An example server, `examples/whoami_server.py` (`whoami`, `list_my_folders`), nothing
   project-specific.
-- `ScopeChallenge`: middleware adding `scope="<the server's scopes>"` to the SDK's `401`/`403`
-  Bearer challenges (unless one already names them), which the SDK leaves out. Added in P4:
-  without it neither the Inspector nor Claude Code steps up — they refresh with the scopes they
-  have and give up.
+- `ScopeChallenge`: middleware adding `scope="…"` to the SDK's `401`/`403` Bearer challenges
+  (unless one already names them), which the SDK leaves out: the scopes the request needs, then
+  the token's others. Added in P4: without it neither the Inspector nor Claude Code steps up —
+  they refresh with the scopes they have and give up. It also enforces per-tool scopes (D26).
 - HTTP goes through `httpx2`, which `mcp` already depends on, so an MCP server installs no second
   HTTP library. (The plugin's CIMD fetch uses `httpx`.)
 
 Left out of the first plan, on purpose (P4 found the first unneeded: clients read the
 path-inserted URL; Claude Code's probe of the root is a harmless 404):
 - **Metadata at the host root.** The `401` names the path-inserted URL, which clients read first.
-- **`require_scope("…")` per tool.** Servers require every scope their tools need up front (open
-  item 2), so the SDK's server-wide `403` already covers it.
 - **Adopter docs** (that an unscoped public endpoint answers a narrow token anonymously): P7's
   README.
 
@@ -344,10 +345,9 @@ Closed with it: **R11** (no benign double refresh seen in P4; reuse detection st
 **R14** (no CORS needed: Claude Code and the Inspector call `/token` outside a browser, and
 claude.ai, per its docs, from Anthropic's servers (P0.1) — to confirm with the claude.ai column).
 
-Open choices, none blocking P7 (the first and third done 2026-12-15):
+Open choices, none blocking P7 (all done 2026-12-15):
 1. ~~Show the full redirect URI on the consent page, not only its host~~ — done: D19 revised.
-2. Per-tool scopes in the resource library (`require_scope`, left out in P3), for an adopter
-   whose scopes are broad enough that "all of them up front" matters (§11).
+2. ~~Per-tool scopes in the resource library~~ — built: D26.
 3. ~~A setting restricting CIMD clients to allowlisted domains~~ — built: D25.
 
 ### P0 — what must be verified before building
@@ -474,8 +474,8 @@ behalf of its owner**, depending on the scenario; and the interactive flow (P1�
 2. **Step-up / scope expansion.** A client asking later for a scope it was not granted gets a new
    consent screen. The TS SDK (Inspector) does this; Anthropic documents nothing for claude.ai or
    Claude Code. **P4: Claude Code and the Inspector both do, but only when the `403` names the
-   scopes** (`ScopeChallenge`). Servers still require every scope up front (one server-wide
-   list); a server that adds a scope later gets a new consent screen, not an error.
+   scopes** (`ScopeChallenge`). A tool can need scopes beyond the server's (D26), asked for when
+   it is first called; a server that adds a scope later gets a new consent screen, not an error.
 3. **Password-only accounts — decided in P2.** The chooser page says to sign in to the site in
    another tab and links to `/continue/<requestId>`, which picks up that web session. No password
    form of our own.
