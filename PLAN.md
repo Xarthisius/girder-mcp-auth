@@ -194,16 +194,18 @@ proxy sets none, so all clients would share one allowance) or entries with `prox
 Checked on `deploy-dev` behind Traefik: a forged leftmost entry counts as the real client.
 P6's audit events (`ratelimit.audit`, next to the client address it records) go to Girder's
 core `auditLogger` as `mcp_auth.<event>`, which the bundled `audit_logs` plugin stores with time, user and `remote.ip`; nothing is stored by us, and
-without that plugin they go nowhere. Events: `consent` (the user pressed Allow; a remembered grant
-that skips the page logs none), `grant_disconnect` (`userId` is the grant's owner; the record's own
+without that plugin they go nowhere. Events: `consent` (once the code is issued; `remembered` when
+a remembered grant skipped the page), `grant_disconnect` (`userId` is the grant's owner; the record's own
 user says who did it), `token_revoke` (RFC 7009, one chain), `refresh_reuse` (D5),
 `refresh_refused` (disabled, removed or admin, D16/D20, with the reason), `client_register`
-(DCR), and `rate_limit` (only the first refused request per client and window, so a flood cannot
-fill the log). Each carries `clientAddress`, the rate limits' address, because the record's `ip`
-is forgeable. `/token` and `/revoke` are `@disableAuditLog`: Girder 5.0.27's `audit_logs` stores
-every request's parameters unredacted, which would put refresh tokens and PKCE verifiers in the
-database in clear (Girder's unreleased redaction masks `refresh_token` and `token`, but not
-`code` or `code_verifier`).
+(DCR), and `rate_limit` (once per client and window; Girder's request log has every refused
+request anyway). Each carries `clientAddress`, the rate limits' address, because the record's
+`ip` is forgeable. Girder 5.0.27's `audit_logs` stores every request's parameters unredacted,
+which would put codes, PKCE verifiers and refresh tokens in the database in clear (Girder's
+unreleased redaction masks `refresh_token` and `token`, but not `code` or `code_verifier`), so a
+filter on `auditLogger` (`ratelimit.mask_secrets`) masks them in our routes' request records. Not
+`@disableAuditLog`: that drops failed attempts too, and misses a request Girder refuses before
+the handler runs (a repeated parameter), which it logs in full.
 Deliberately no per-IP limit on `/token`: claude.ai refreshes from Anthropic's shared egress, so
 one would throttle all its users together; instead `/token` and `/revoke` never fetch a
 `client_id` URL not already cached (only `/authorize` does; a cached one still refreshes, so
@@ -506,7 +508,7 @@ Nothing released. Built so far:
   with `clientHost` and `scopeNames`, the allowlist check as `settings.continue_allowlist_problem`.
 - P6 (so far) — `ratelimit.py` and `mcp_auth_rate`; `authorize_rate_limit`, `proxy_count`;
   `/token` and `/revoke` fetch no uncached `client_id`; `models.remove_unused_clients` covering
-  CIMD; `ratelimit.audit` and the events it logs; `@disableAuditLog` on `/token` and `/revoke`.
+  CIMD; `ratelimit.audit` and the events it logs; `ratelimit.mask_secrets` on `auditLogger`.
 
 ## What was verified, and how
 

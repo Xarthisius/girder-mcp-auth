@@ -15,6 +15,9 @@ from .settings import PluginSettings
 
 WINDOW = 3600
 
+#: Parameters of our endpoints that hold secrets (codes, PKCE verifiers, tokens).
+SECRET_PARAMS = {'code', 'code_verifier', 'refresh_token', 'token'}
+
 
 def client_address(forwarded, peer, proxies):
     """The client's address, as the outermost of ``proxies`` trusted proxies saw it.
@@ -60,6 +63,21 @@ def audit(event, **details):
     """
     details['clientAddress'] = request_address()
     auditLogger.info(f'mcp_auth.{event}', extra={'details': details})
+
+
+def mask_secrets(record):
+    """A filter on Girder's audit logger: mask secrets in the record of each request to our
+    endpoints.
+
+    The ``audit_logs`` plugin stores every request's parameters, unredacted in Girder 5.0.27.
+    A filter rather than ``@disableAuditLog``: failed attempts keep their record, and so does a
+    request Girder refuses before our handler runs (a repeated parameter).
+    """
+    if record.msg == 'rest.request' and record.details['route'][:1] == ('mcp_auth',):
+        details = record.details
+        params = {k: '***' if k in SECRET_PARAMS else v for k, v in details['params'].items()}
+        record.details = {**details, 'params': params}
+    return True
 
 
 def proxy_problem():
@@ -109,7 +127,8 @@ def over_limit(name, limit):
         upsert=True,
         return_document=ReturnDocument.AFTER,
     )
-    if doc['count'] == limit + 1:  # once per client and window, so a flood cannot fill the log
+    # One event per client and window; the request log already has each refused request.
+    if doc['count'] == limit + 1:
         audit('rate_limit', endpoint=name, limit=limit)
     return doc['count'] > limit
 

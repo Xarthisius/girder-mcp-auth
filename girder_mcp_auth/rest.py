@@ -7,13 +7,7 @@ import cherrypy
 from authlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
 from girder.api import access
 from girder.api.describe import Description, autoDescribeRoute, describeRoute
-from girder.api.rest import (
-    Resource,
-    disableAuditLog,
-    getBodyJson,
-    getCurrentToken,
-    setResponseHeader,
-)
+from girder.api.rest import Resource, getBodyJson, getCurrentToken, setResponseHeader
 from girder.exceptions import AccessException, RestException
 from girder.models.setting import Setting
 from girder.models.user import User
@@ -246,7 +240,7 @@ class McpAuth(Resource):
         # loopback client's identity (D7, D19).
         remembered = existing and set(doc['scope']) <= set(existing['scope'])
         if remembered and doc.get('fromProvider') and not loopback:
-            return self._approve(doc, user, grant)
+            return self._approve(doc, user, grant, remembered=True)
 
         offered = mcp_scopes()
         return pages.render(
@@ -285,23 +279,24 @@ class McpAuth(Resource):
             _deny(doc, 'Administrators cannot connect MCP clients on this site.')
         if decision != 'allow':
             _deny(doc)
-        grant = _validated_grant(doc['query'], user)
-        audit(
-            'consent',
-            userId=user['_id'],
-            clientId=grant.client.get_client_id(),
-            resource=doc['resource'],
-            scope=doc['scope'],
-        )
-        return self._approve(doc, user, grant)
+        return self._approve(doc, user, _validated_grant(doc['query'], user))
 
-    def _approve(self, doc, user, grant):
+    def _approve(self, doc, user, grant, remembered=False):
         stored = record_grant(user, grant.client, doc['resource'], doc['scope'])
         grant.request.mcp_grant_id = stored['_id']
         flow.finish_request(doc)
         resp = SERVER.create_authorization_response(grant.request, grant_user=user, grant=grant)
         if not resp.location:
             raise PageError('Cannot connect', 'The request could not be completed.', resp.status)
+        audit(
+            'consent',
+            grantId=stored['_id'],
+            userId=user['_id'],
+            clientId=grant.client.get_client_id(),
+            resource=doc['resource'],
+            scope=doc['scope'],
+            remembered=remembered,
+        )
         _redirect(resp)
 
     # --- token, revocation, registration (machine-to-machine) -----------------------------------
@@ -316,19 +311,15 @@ class McpAuth(Resource):
         )
         return _json_response(respond(request))
 
-    # disableAuditLog: the audit_logs plugin would store these endpoints' form bodies, codes,
-    # verifiers and refresh tokens included, unredacted. What matters is logged by audit().
     @access.public
     @describeRoute(
         Description('OAuth 2.1 token endpoint: authorization_code and refresh_token grants.')
     )
-    @disableAuditLog
     def token(self, params):
         return self._form_endpoint('token', SERVER.create_token_response)
 
     @access.public
     @describeRoute(Description('RFC 7009 token revocation.'))
-    @disableAuditLog
     def revoke(self, params):
         return self._form_endpoint(
             'revoke', lambda request: SERVER.create_endpoint_response('revocation', request)

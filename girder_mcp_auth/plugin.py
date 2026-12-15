@@ -1,11 +1,11 @@
 import logging
 from pathlib import Path
 
-from girder import events
+from girder import auditLogger, events
 from girder.models.token import Token
 from girder.plugin import GirderPlugin, getPlugin, registerPluginStaticContent
 
-from . import flow, metadata, rest
+from . import flow, metadata, ratelimit, rest
 from .models import ALL_MODELS, McpAuthCode, McpAuthRequest, McpGrant, McpRefreshToken
 from .scopes import _registerCoreScopes
 from .settings import continue_allowlist_problem
@@ -40,6 +40,7 @@ class McpAuthPlugin(GirderPlugin):
 
         events.bind('oauth.auth_callback.after', 'mcp_auth', flow.on_oauth_callback)
         events.bind('model.user.remove', 'mcp_auth', remove_user_data)
+        auditLogger.addFilter(ratelimit.mask_secrets)  # once: the same function is not re-added
 
         # The grants tab and the admin page (P5). The bundle is built from web_client/.
         registerPluginStaticContent(

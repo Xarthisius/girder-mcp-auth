@@ -7,9 +7,10 @@ from girder import auditLogger
 from girder.models.setting import Setting
 from girder.models.user import User
 
+from girder_mcp_auth.ratelimit import SECRET_PARAMS
 from girder_mcp_auth.settings import PluginSettings
 
-from .conftest import CLI_CLIENT, RESOURCE
+from .conftest import CLI_CLIENT, RESOURCE, Browser
 from .test_flow import issue_tokens, refresh
 from .test_registration import INSPECTOR, register
 
@@ -42,6 +43,7 @@ def test_consent_and_disconnect(server, user, admin, provider, audited):
     assert consent['clientId'] == CLI_CLIENT
     assert consent['resource'] == RESOURCE
     assert consent['scope'] == ['core.data.read']
+    assert consent['remembered'] is False
     assert consent['clientAddress']
 
     grantId = server.request('/mcp_auth/grants', user=user).json[0]['_id']
@@ -90,15 +92,56 @@ def test_registration_and_rate_limit(server, audited):
     ]
 
 
-def test_secrets_stay_out_of_the_request_log(server, user, provider, audited):
+def test_failed_consent_is_not_logged(server, user, provider, audited, monkeypatch):
+    from girder_mcp_auth import rest
+
+    def broken(*args, **kwargs):
+        raise RuntimeError('boom')
+
+    monkeypatch.setattr(rest.SERVER, 'create_authorization_response', broken)
+    browser = Browser(server)
+    page = browser.sign_in(user['login'])
+    assert browser.consent(page).status_int == 500
+    assert events(audited, 'consent') == []
+
+
+def requests_logged(records, endpoint):
+    return [
+        d for msg, d in records if msg == 'rest.request' and d['route'] == ('mcp_auth', endpoint)
+    ]
+
+
+def test_secrets_are_masked_in_the_request_log(server, user, provider, audited):
     """The audit_logs plugin stores each request's parameters, unredacted (Girder 5.0.27)."""
     tokens = issue_tokens(server, user)
     refresh(server, tokens['refresh_token'])
+    refresh(server, 'guessed')  # a failed attempt keeps its record
     server.request(
         '/mcp_auth/revoke',
         method='POST',
         params={'token': tokens['access_token'], 'client_id': CLI_CLIENT},
     )
-    logged = str([details for msg, details in audited if msg == 'rest.request'])
-    assert "'token'" not in logged and "'revoke'" not in logged
-    assert tokens['refresh_token'] not in logged
+    logged = requests_logged(audited, 'token') + requests_logged(audited, 'revoke')
+    assert len(logged) == 4  # code exchange, two refreshes, revocation
+    assert [d['status'] for d in logged[1:3]] == [200, 400]
+    for details in logged:
+        params = details['params']
+        assert all(params[k] == '***' for k in SECRET_PARAMS if k in params)
+        assert params['client_id'] == CLI_CLIENT
+    assert tokens['refresh_token'] not in str(audited)
+
+
+def test_refused_repeated_parameter_is_masked(server, user, provider, audited):
+    """Girder refuses a repeated parameter before our handler runs, and logs the request."""
+    tokens = issue_tokens(server, user)
+    resp = server.request(
+        '/mcp_auth/token',
+        method='POST',
+        body=f'grant_type=refresh_token&refresh_token={tokens["refresh_token"]}'
+        '&client_id=x&client_id=x',
+        type='application/x-www-form-urlencoded',
+    )
+    assert resp.status_int == 400
+    [details] = requests_logged(audited, 'token')[-1:]
+    assert details['params']['refresh_token'] == '***'
+    assert tokens['refresh_token'] not in str(audited)
