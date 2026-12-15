@@ -97,10 +97,20 @@ def finish_request(doc):
     McpAuthRequest().removeWithQuery({'_id': doc['_id']})
 
 
-def set_user(doc, user):
-    """Record who is signing in; ``None`` forgets them, to sign in as someone else."""
-    doc['userId'] = user['_id'] if user else None
-    McpAuthRequest().update({'_id': doc['_id']}, {'$set': {'userId': doc['userId']}})
+def _update(doc, **fields):
+    doc.update(fields)
+    McpAuthRequest().update({'_id': doc['_id']}, {'$set': fields})
+
+
+def set_user(doc, user, fromProvider=False):
+    """Record who is signing in, and whether they just signed in at a provider (D7)."""
+    _update(doc, userId=user['_id'], fromProvider=fromProvider)
+
+
+def forget_user(doc):
+    """Forget who is signing in, to sign in as someone else. They are remembered as declined, so
+    the browser's session, which a web logout can leave live, cannot pick them again (D8)."""
+    _update(doc, userId=None, declinedUserId=doc['userId'])
 
 
 def session_user():
@@ -175,4 +185,4 @@ def on_oauth_callback(event):
             },
         )
         return
-    set_user(doc, event.info['user'])
+    set_user(doc, event.info['user'], fromProvider=True)

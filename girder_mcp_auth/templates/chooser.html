@@ -1,6 +1,12 @@
 {% extends "base.html" %}
 {% block body %}
   <p>{% include "client.html" %} wants to connect to your account. Sign in first.</p>
+  {% if declined %}
+    <div class="box warn">
+      This browser is still signed in to this site as <strong>{{ declined.login }}</strong>.
+      Sign in as the account you want to use, then continue.
+    </div>
+  {% endif %}
   <div class="box">
     {% for name, url in providers %}
       <p><a class="button" href="{{ url }}">Sign in with {{ name }}</a></p>

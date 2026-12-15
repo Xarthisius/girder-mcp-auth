@@ -110,8 +110,12 @@ def _request_user(doc):
     return user
 
 
-def _sign_in(doc, client):
-    """Send the browser to sign in: straight to the provider if there is one, else a chooser."""
+def _sign_in(doc, client, declined=None):
+    """Send the browser to sign in: straight to the provider if there is one, else a chooser.
+
+    ``declined``: the account the browser's session is still signed in as, though the user chose
+    to use another one.
+    """
     links = flow.provider_links(doc['_id'])
     if len(links) == 1:
         raise cherrypy.HTTPRedirect(links[0][1], 302)
@@ -121,6 +125,7 @@ def _sign_in(doc, client):
         client=client,
         providers=links,
         session_url=flow.continue_url(doc['_id']),
+        declined=declined,
     )
 
 
@@ -176,6 +181,9 @@ class McpAuth(Resource):
                 raise PageError(
                     'Not signed in', 'Sign-in did not complete. Start again from your app.', 403
                 )
+            if user['_id'] == doc.get('declinedUserId'):
+                # Still the account the user chose not to use: they must sign in as another.
+                return _sign_in(doc, _validated_grant(doc['query']).client, declined=user)
             flow.set_user(doc, user)
         raise cherrypy.HTTPRedirect(flow.consent_url(requestId), 302)
 
@@ -207,9 +215,12 @@ class McpAuth(Resource):
         existing = McpGrant().findOne(
             {'userId': user['_id'], 'clientId': client.get_client_id(), 'resource': doc['resource']}
         )
-        # A remembered grant skips the page, except for a loopback redirect: any local program
-        # can claim a loopback client's identity (D7, D19).
-        if existing and set(doc['scope']) <= set(existing['scope']) and not loopback:
+        # A remembered grant skips the page only when the user just signed in at a provider: an
+        # account the browser's session picked may be a stale one, and this page is where they
+        # can use another (D8). Never for a loopback redirect: any local program can claim a
+        # loopback client's identity (D7, D19).
+        remembered = existing and set(doc['scope']) <= set(existing['scope'])
+        if remembered and doc.get('fromProvider') and not loopback:
             return self._approve(doc, user, grant)
 
         offered = mcp_scopes()
@@ -242,7 +253,7 @@ class McpAuth(Resource):
         decision = params.get('decision')
         if decision == 'switch':
             # Forget the account the browser's session or provider chose, and sign in afresh.
-            flow.set_user(doc, None)
+            flow.forget_user(doc)
             return _sign_in(doc, _validated_grant(doc['query']).client)
         user = _request_user(doc)
         if admin_refused(user):

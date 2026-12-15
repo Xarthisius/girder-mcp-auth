@@ -241,23 +241,25 @@ def test_consent_post_needs_the_form_token(server, user, provider):
     assert forged.status_int == 403
 
 
-def test_remembered_grant_skips_consent_except_for_loopback(server, user, provider):
-    session = {'girderToken': Token().createToken(user)['_id']}
+def test_remembered_grant_skips_consent_after_a_provider_login(server, user, provider):
     web = {'client': WEB_CLIENT, 'redirect': WEB_REDIRECT}
-    first = Browser(server, session).login_and_consent(user['login'], **web)
+    first = Browser(server).login_and_consent(user['login'], **web)
     assert first.headers['Location'].startswith(WEB_REDIRECT)
 
-    again = Browser(server, session).login_and_consent(user['login'], **web)
+    again = Browser(server).login_and_consent(user['login'], **web)
     assert 'code' in query(again)  # no consent page this time
 
-    wider = Browser(server, session)
-    page = wider.follow(wider.authorize(scope='core.data.write', **web))
+    # The browser's session picked the account, maybe a stale one: ask, offering another (D8).
+    session = Browser(server, {'girderToken': Token().createToken(user)['_id']})
+    page = session.sign_in(user['login'], **web)
+    assert page.status_int == 200
+    assert f'Not {user["login"]}?' in body(page)
+
+    page = Browser(server).sign_in(user['login'], scope='core.data.write', **web)
     assert page.status_int == 200  # more scope: ask again
 
-    Browser(server, session).login_and_consent(user['login'])
-    cli = Browser(server, session)
-    page = cli.follow(cli.authorize())
-    assert page.status_int == 200  # loopback: always ask
+    Browser(server).login_and_consent(user['login'])
+    assert Browser(server).sign_in(user['login']).status_int == 200  # loopback: always ask
 
 
 def test_code_is_single_use_and_bound(server, user, provider):
@@ -422,6 +424,24 @@ def test_another_account(server, user, admin, provider):
     redirect = browser.consent(page)
     assert exchange(server, browser, redirect).status_int == 200
     assert McpGrant().findOne()['userId'] == user['_id']
+
+
+def test_another_account_with_a_password(server, user, admin, provider):
+    """No provider: the browser's session, still the declined account, is not taken again."""
+    Setting().set('oauth.providers_enabled', [])
+    browser = Browser(server, {'girderToken': Token().createToken(admin)['_id']})
+    refused = browser.follow(browser.authorize())
+    chooser = browser.consent(refused, decision='switch')
+    assert 'No sign-in provider' in body(chooser)
+    requestId = latest_request_id()
+
+    again = browser.get(f'/mcp_auth/continue/{requestId}')
+    assert again.status_int == 200
+    assert f'still signed in to this site as <strong>{admin["login"]}</strong>' in body(again)
+
+    browser.cookies['girderToken'] = Token().createToken(user)['_id']  # signed in as the user
+    page = browser.follow(browser.get(f'/mcp_auth/continue/{requestId}'))
+    assert f'act as <strong>{user["login"]}</strong>' in body(page)
 
 
 def test_refresh_lifetime_is_capped(server, user, provider):

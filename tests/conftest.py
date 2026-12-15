@@ -178,12 +178,17 @@ class Browser:
         path = urlsplit(action).path.replace('/api/v1', '', 1)
         return self.get(path, {'csrf': csrf, 'decision': decision}, method='POST')
 
-    def login_and_consent(self, login, **authorize):
-        """Run the whole browser part; return the redirect to the client."""
+    def sign_in(self, login, **authorize):
+        """Authorize and sign in (at the provider, unless a session does it); return what the
+        consent URL answers."""
         resp = self.authorize(**authorize)
         if resp.headers.get('Location', '').startswith('https://idp.example/'):
             resp = self.follow(self.provider_callback(resp.headers['Location'], login))
-        page = self.follow(resp)
+        return self.follow(resp)
+
+    def login_and_consent(self, login, **authorize):
+        """Run the whole browser part; return the redirect to the client."""
+        page = self.sign_in(login, **authorize)
         if page.status_int == 302:  # remembered grant: no page
             return page
         assert page.status_int == 200, body(page)
