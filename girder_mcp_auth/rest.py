@@ -196,6 +196,9 @@ class McpAuth(Resource):
     @flow_endpoint
     def consentPage(self, requestId, params):
         doc = flow.load_request(requestId)
+        if doc['userId'] is None:
+            # Back from signing in after "Use another account": sign in again, not a dead end.
+            return _sign_in(doc, _validated_grant(doc['query']).client)
         user = _request_user(doc)
         grant = _validated_grant(doc['query'], user)
         client = grant.client

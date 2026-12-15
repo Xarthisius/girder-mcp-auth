@@ -426,6 +426,16 @@ def test_another_account(server, user, admin, provider):
     assert McpGrant().findOne()['userId'] == user['_id']
 
 
+def test_back_to_consent_after_another_account_signs_in_again(server, user, admin, provider):
+    """Back from the provider after "Use another account" is no dead end (seen in P4)."""
+    browser = Browser(server, {'girderToken': Token().createToken(admin)['_id']})
+    refused = browser.follow(browser.authorize())
+    browser.consent(refused, decision='switch')
+    resp = browser.get(f'/mcp_auth/consent/{latest_request_id()}')
+    assert resp.status_int == 302
+    assert resp.headers['Location'].startswith('https://idp.example/')
+
+
 @pytest.mark.parametrize('providers', [[], ['fake']])
 def test_declined_session_is_not_taken_again(server, user, admin, provider, providers):
     """The browser's session, still the declined account, is not taken again: a password user
