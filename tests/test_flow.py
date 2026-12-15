@@ -509,6 +509,24 @@ def test_revoking_old_tokens_spares_a_new_sign_in(server, user, provider):
     assert refresh(server, new['refresh_token']).status_int == 200
 
 
+def test_tokens_from_before_chains(server, user, provider):
+    """Tokens issued before chains have no chainId: a refresh starts one, and revoking one spares
+    chains started since."""
+    old = issue_tokens(server, user)
+    Token().update({'_id': old['access_token']}, {'$unset': {'mcp.chainId': ''}})
+    McpRefreshToken().update({}, {'$unset': {'chainId': ''}})
+    new = issue_tokens(server, user)
+    revoke = {'token': old['access_token'], 'client_id': CLI_CLIENT}
+    assert server.request('/mcp_auth/revoke', method='POST', params=revoke).status_int == 200
+    assert Token().findOne({'_id': new['access_token']}) is not None
+
+    older = issue_tokens(server, user)
+    McpRefreshToken().update({}, {'$unset': {'chainId': ''}})
+    resp = refresh(server, older['refresh_token'])
+    assert resp.status_int == 200
+    assert Token().findOne({'_id': resp.json['access_token']})['mcp']['chainId'] is not None
+
+
 def test_grants_list_and_disconnect(server, user, provider):
     tokens = issue_tokens(server, user)
     grants = server.request('/mcp_auth/grants', user=user).json

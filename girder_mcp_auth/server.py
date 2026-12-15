@@ -345,7 +345,8 @@ class RefreshTokenGrant(grants.RefreshTokenGrant):
             raise InvalidTargetError('resource does not match the grant.')
         request.mcp_resource = doc['resource']
         request.mcp_grant_id = doc['grantId']
-        request.mcp_chain_id = doc['chainId']
+        # A token from before chains (P4) starts one now, rather than failing after it is spent.
+        request.mcp_chain_id = doc.get('chainId') or ObjectId()
         request.mcp_chain_started = doc['chainStarted']
         return RefreshToken(doc)
 
@@ -515,6 +516,8 @@ class Revocation(RevocationEndpoint):
         # Either kind ends its chain (RFC 7009 §2.1), and only that: a client that signed in again
         # revokes its old tokens, which must not take the new ones with them (seen in P4).
         ref = token.get('mcp', token)
+        # A token from before chains has none: None matches the grant's other such tokens, never
+        # a chain started since.
         query = {'grantId': ref['grantId'], 'chainId': ref.get('chainId')}
         Token().removeWithQuery({f'mcp.{k}': v for k, v in query.items()})
         McpRefreshToken().removeWithQuery(query)

@@ -104,12 +104,19 @@ class ScopeChallenge:
         async def send_with_scopes(message):
             if message['type'] == 'http.response.start' and message['status'] in (401, 403):
                 message['headers'] = [
-                    (key, value + self.param if key == b'www-authenticate' else value)
-                    for key, value in message['headers']
+                    (key, value + self.param if self._lacks_scope(key, value) else value)
+                    for key, value in message.get('headers', [])
                 ]
             await send(message)
 
         await self.app(scope, receive, send_with_scopes)
+
+    @staticmethod
+    def _lacks_scope(key, value):
+        # Only the SDK's Bearer challenges, and not once a later SDK names the scopes itself.
+        return (
+            key == b'www-authenticate' and value.startswith(b'Bearer ') and b'scope=' not in value
+        )
 
 
 class GirderMCPServer(MCPServer):
