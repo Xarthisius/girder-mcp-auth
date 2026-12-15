@@ -55,6 +55,7 @@ def test_provider_login_consent_and_tokens(server, user, provider):
     html = body(page)
     assert 'Example CLI' in html and 'Read your data' in html
     assert 'runs on your own computer' in html  # loopback warning (D19)
+    assert f'Returns to: <code>{CLI_REDIRECT}</code>' in html  # the full URI, port included
     assert page.headers['X-Frame-Options'] == 'DENY'
 
     resp = browser.consent(page)
