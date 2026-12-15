@@ -5,6 +5,8 @@ Short-lived documents carry an ``expires`` field with a TTL index; Mongo deletes
 lazily (about every 60 s), so code that loads one checks ``expires`` itself.
 """
 
+import datetime
+
 from girder.constants import SortDir
 from girder.models.model_base import Model
 
@@ -69,4 +71,31 @@ class McpRefreshToken(_McpModel):
         self.ensureIndex(('expires', {'expireAfterSeconds': 0}))
 
 
-ALL_MODELS = (McpClient, McpAuthRequest, McpAuthCode, McpGrant, McpRefreshToken)
+class McpRateCount(_McpModel):
+    """Requests per client IP per window, for the rate limits (R6, R7); ``_id`` names both."""
+
+    def initialize(self):
+        self.name = 'mcp_auth_rate'
+        self.ensureIndex(('expires', {'expireAfterSeconds': 0}))
+
+
+ALL_MODELS = (McpClient, McpAuthRequest, McpAuthCode, McpGrant, McpRefreshToken, McpRateCount)
+
+#: A DCR client with no grant this long after registering is deleted (D13); so is a cached CIMD
+#: document with no grant this long past its refresh time, by then too stale to use anyway.
+UNUSED_CLIENT_LIFETIME = datetime.timedelta(hours=24)
+
+
+def remove_unused_clients():
+    """Delete clients nobody connected, so junk registrations cannot fill the DCR cap and
+    fetched client_id URLs do not pile up (R6)."""
+    cutoff = datetime.datetime.now(datetime.UTC) - UNUSED_CLIENT_LIFETIME
+    McpClient().removeWithQuery(
+        {
+            '$or': [
+                {'source': 'dcr', 'created': {'$lt': cutoff}},
+                {'source': 'cimd', 'refreshAt': {'$lt': cutoff}},
+            ],
+            'clientId': {'$nin': McpGrant().collection.distinct('clientId')},
+        }
+    )

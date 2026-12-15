@@ -40,10 +40,22 @@ form#g-mcp-auth-settings-form(role="form")
     label
       input#g-mcp-auth-dcr-enabled(type="checkbox", checked=settings['mcp_auth.dcr_enabled'])
       |  Allow dynamic client registration (needed by the MCP Inspector; Claude does not use it)
-  .form-group
-    label.control-label(for="g-mcp-auth-dcr-max-clients") Most dynamically registered clients
-    input#g-mcp-auth-dcr-max-clients.form-control.input-sm(
-      type="number", min="0", value=settings['mcp_auth.dcr_max_clients'])
+  .row
+    .form-group.col-sm-4
+      label.control-label(for="g-mcp-auth-dcr-max-clients") Most dynamically registered clients
+      input#g-mcp-auth-dcr-max-clients.form-control.input-sm(
+        type="number", min="0", value=settings['mcp_auth.dcr_max_clients'])
+    .form-group.col-sm-4
+      label.control-label(for="g-mcp-auth-dcr-rate-limit") Registrations per address per hour
+      input#g-mcp-auth-dcr-rate-limit.form-control.input-sm(
+        type="number", min="0", value=settings['mcp_auth.dcr_rate_limit'])
+    .form-group.col-sm-4
+      label.control-label(for="g-mcp-auth-authorize-rate-limit") Sign-ins per address per hour
+      input#g-mcp-auth-authorize-rate-limit.form-control.input-sm(
+        type="number", min="0", value=settings['mcp_auth.authorize_rate_limit'])
+  p.help-block.
+    A limit of 0 turns it off. Addresses come from the proxy's X-Forwarded-For header, so the proxy
+    must replace that header rather than pass on one a client sent.
   .checkbox
     label
       input#g-mcp-auth-allow-data-own(type="checkbox", checked=settings['mcp_auth.allow_data_own'])
