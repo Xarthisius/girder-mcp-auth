@@ -205,7 +205,9 @@ def test_refusals(mcp_server, user, make_mcp_token, token_args, status):
         mcp_server, json={'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}, headers=headers
     )
     assert resp.status_code == status
-    assert 'resource_metadata="' in resp.headers['WWW-Authenticate']
+    challenge = resp.headers['WWW-Authenticate']
+    assert 'resource_metadata="' in challenge
+    assert f'scope="{" ".join(SCOPES)}"' in challenge  # what the client must ask for (step-up)
 
 
 @pytest.mark.parametrize('token', ['tök'.encode('latin-1'), b' abc'])

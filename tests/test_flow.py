@@ -496,6 +496,19 @@ def test_revocation(server, user, provider):
     assert unknown.status_int == 200
 
 
+def test_revoking_old_tokens_spares_a_new_sign_in(server, user, provider):
+    """A client that signs in again (say, for more scopes) revokes its old tokens; the new ones,
+    under the same grant, keep working (seen with Claude Code in P4)."""
+    old = issue_tokens(server, user)
+    new = issue_tokens(server, user)
+    for token in (old['access_token'], old['refresh_token']):
+        revoke = {'token': token, 'client_id': CLI_CLIENT}
+        assert server.request('/mcp_auth/revoke', method='POST', params=revoke).status_int == 200
+    assert Token().findOne({'_id': old['access_token']}) is None
+    assert Token().findOne({'_id': new['access_token']}) is not None
+    assert refresh(server, new['refresh_token']).status_int == 200
+
+
 def test_grants_list_and_disconnect(server, user, provider):
     tokens = issue_tokens(server, user)
     grants = server.request('/mcp_auth/grants', user=user).json
