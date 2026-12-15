@@ -256,6 +256,7 @@ class McpAuth(Resource):
             user=user,
             client=client,
             redirect_host=redirectHost,
+            redirect_uri=doc['redirectUri'],
             loopback=loopback,
             resource=doc['resource'],
             resource_name=resource_servers().get(doc['resource'], doc['resource']),
