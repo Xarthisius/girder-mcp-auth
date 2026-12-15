@@ -36,9 +36,9 @@ from girder.models.user import User
 from pymongo import ReturnDocument
 
 from . import cimd
-from .audit import audit
 from .metadata import build_metadata
 from .models import McpAuthCode, McpClient, McpGrant, McpRefreshToken
+from .ratelimit import audit
 from .scopes import expand_scopes
 from .settings import PluginSettings, admin_refused, get_issuer
 from .uri import LOOPBACK_HOSTS, canonical_resource, is_secure_or_loopback

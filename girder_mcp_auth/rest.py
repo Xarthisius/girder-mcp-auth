@@ -19,9 +19,9 @@ from girder.models.setting import Setting
 from girder.models.user import User
 
 from . import cimd, flow, pages, ratelimit
-from .audit import audit
 from .models import McpClient, McpGrant, remove_unused_clients
 from .pages import PageError
+from .ratelimit import audit
 from .scopes import mcp_scopes
 from .server import (
     GirderOAuth2Request,

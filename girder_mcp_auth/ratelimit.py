@@ -1,14 +1,15 @@
-"""Per-client-IP request limits for the unauthenticated endpoints that create state (R6, R7)."""
+"""Who the client is: per-IP limits on the unauthenticated endpoints that create state (R6,
+R7), and audit events that record the same address."""
 
 import datetime
 import ipaddress
 import time
 
 import cherrypy
+from girder import auditLogger
 from girder.models.setting import Setting
 from pymongo import ReturnDocument
 
-from . import audit
 from .models import McpRateCount
 from .settings import PluginSettings
 
@@ -48,6 +49,17 @@ def request_address():
         getattr(request, 'wsgi_environ', {}).get('REMOTE_ADDR') or request.remote.ip,
         Setting().get(PluginSettings.PROXY_COUNT),
     )
+
+
+def audit(event, **details):
+    """Log ``mcp_auth.<event>`` to Girder's audit log; ``details`` must be storable in MongoDB.
+
+    The bundled ``audit_logs`` plugin stores it with time, user and Girder's ``remote.ip``, which
+    a client can forge, so ``clientAddress`` adds the address the limits count. Without that
+    plugin events go nowhere.
+    """
+    details['clientAddress'] = request_address()
+    auditLogger.info(f'mcp_auth.{event}', extra={'details': details})
 
 
 def proxy_problem():
@@ -98,7 +110,7 @@ def over_limit(name, limit):
         return_document=ReturnDocument.AFTER,
     )
     if doc['count'] == limit + 1:  # once per client and window, so a flood cannot fill the log
-        audit.audit('rate_limit', endpoint=name, limit=limit)
+        audit('rate_limit', endpoint=name, limit=limit)
     return doc['count'] > limit
 
 

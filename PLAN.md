@@ -30,8 +30,8 @@
   (2026-12-15): a **Connected apps** tab on the account page and the plugin's admin page
   (`girder_mcp_auth/web_client/`). P6 started (2026-12-15): per-IP rate limits on `/register`
   and `/authorize` keyed on the address the outermost trusted proxy saw (`proxy_count`), and
-  R6/R7 closed (PR #7); audit events through Girder's `auditLogger` (2026-12-15, `audit.py`).
-  A security review of P1–P2
+  R6/R7 closed (PR #7); audit events through Girder's `auditLogger` (2026-12-15,
+  `ratelimit.audit`, PR #9). A security review of P1–P2
   (2026-12-14, two rounds) fixed token-lifecycle races, decommissioned resources and scopes,
   a cookie bomb and DCR exhaustion; what it left for later is under
   [Security review](#security-review-2026-12-14).
@@ -192,8 +192,8 @@ socket peer (`ratelimit.client_address`). IPv6 counts per /64. The admin page's 
 when its own request shows `proxy_count` is wrong: fewer forwarded entries than proxies (the
 proxy sets none, so all clients would share one allowance) or entries with `proxy_count` 0.
 Checked on `deploy-dev` behind Traefik: a forged leftmost entry counts as the real client.
-P6's audit events (`audit.py`) go to Girder's core `auditLogger` as `mcp_auth.<event>`, which the
-bundled `audit_logs` plugin stores with time, user and `remote.ip`; nothing is stored by us, and
+P6's audit events (`ratelimit.audit`, next to the client address it records) go to Girder's
+core `auditLogger` as `mcp_auth.<event>`, which the bundled `audit_logs` plugin stores with time, user and `remote.ip`; nothing is stored by us, and
 without that plugin they go nowhere. Events: `consent` (the user pressed Allow; a remembered grant
 that skips the page logs none), `grant_disconnect` (`userId` is the grant's owner; the record's own
 user says who did it), `token_revoke` (RFC 7009, one chain), `refresh_reuse` (D5),
@@ -506,7 +506,7 @@ Nothing released. Built so far:
   with `clientHost` and `scopeNames`, the allowlist check as `settings.continue_allowlist_problem`.
 - P6 (so far) — `ratelimit.py` and `mcp_auth_rate`; `authorize_rate_limit`, `proxy_count`;
   `/token` and `/revoke` fetch no uncached `client_id`; `models.remove_unused_clients` covering
-  CIMD; `audit.py` and the events it logs; `@disableAuditLog` on `/token` and `/revoke`.
+  CIMD; `ratelimit.audit` and the events it logs; `@disableAuditLog` on `/token` and `/revoke`.
 
 ## What was verified, and how
 
