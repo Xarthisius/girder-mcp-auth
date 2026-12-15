@@ -40,7 +40,7 @@ from .metadata import build_metadata
 from .models import McpAuthCode, McpClient, McpGrant, McpRefreshToken
 from .ratelimit import audit
 from .scopes import expand_scopes
-from .settings import PluginSettings, admin_refused, get_issuer
+from .settings import PluginSettings, admin_refused, client_allowed, get_issuer
 from .uri import LOOPBACK_HOSTS, canonical_resource, is_secure_or_loopback
 
 
@@ -174,6 +174,9 @@ class Client(ClientMixin):
 def query_client(client_id):
     if not client_id:
         return None
+    # Before any fetch, and on every endpoint: a host taken off the list ends its clients (D25).
+    if not client_allowed(client_id):
+        raise InvalidClientError(description='This client is not allowed on this site.')
     if cimd.is_cimd_client_id(client_id):
         try:
             # Only /authorize fetches a client_id URL it has not seen: every real client passes

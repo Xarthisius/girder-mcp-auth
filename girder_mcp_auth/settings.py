@@ -1,3 +1,6 @@
+import re
+from urllib.parse import urlsplit
+
 from girder.exceptions import ValidationException
 from girder.models.setting import Setting
 from girder.settings import SettingKey
@@ -33,6 +36,13 @@ class PluginSettings:
     ALLOW_ADMINS = 'mcp_auth.allow_admins'
     #: ``[{"url": ..., "name": ...}]``: the MCP servers tokens may be issued for (D15, D18).
     RESOURCE_SERVERS = 'mcp_auth.resource_servers'
+    #: Hosts clients may come from: ``claude.ai`` that host, ``*.example.org`` its subdomains.
+    #: Empty: any client. Otherwise also closes DCR (mcp-auth D25).
+    CLIENT_HOSTS = 'mcp_auth.client_hosts'
+
+
+#: A host, or ``*.`` and a host; lowercase, as the validator stores it.
+_CLIENT_HOST = re.compile(r'(\*\.)?([a-z0-9-]+\.)*[a-z0-9-]+')
 
 
 @setting_utilities.default(PluginSettings.ENABLED)
@@ -101,8 +111,8 @@ def _defaultAllowAdmins():
     return False
 
 
-@setting_utilities.default(PluginSettings.RESOURCE_SERVERS)
-def _defaultResourceServers():
+@setting_utilities.default({PluginSettings.RESOURCE_SERVERS, PluginSettings.CLIENT_HOSTS})
+def _defaultEmptyList():
     return []
 
 
@@ -205,6 +215,42 @@ def _validateResourceServers(doc):
         seen.add(url)
         result.append({'url': url, 'name': name.strip()})
     doc['value'] = result
+
+
+@setting_utilities.validator(PluginSettings.CLIENT_HOSTS)
+def _validateClientHosts(doc):
+    hosts = doc['value']
+    if not isinstance(hosts, list) or not all(isinstance(h, str) for h in hosts):
+        raise ValidationException('Client hosts must be a list of host names.', 'value')
+    result = []
+    for host in (h.strip().lower() for h in hosts):
+        if not _CLIENT_HOST.fullmatch(host):
+            raise ValidationException(
+                'Not a host name, nor *. and a host name: %s' % (host or '(empty)'), 'value'
+            )
+        if host not in result:
+            result.append(host)
+    doc['value'] = result
+
+
+def client_allowed(clientId):
+    """Whether a client may connect: any while ``mcp_auth.client_hosts`` is empty, else only a
+    CIMD client from a listed host (mcp-auth D25). A DCR client's ID is no URL, so has no host.
+    """
+    hosts = Setting().get(PluginSettings.CLIENT_HOSTS)
+    if not hosts:
+        return True
+    host = urlsplit(clientId).hostname
+    return host is not None and any(
+        host == entry or (entry.startswith('*.') and host.endswith(entry[1:])) for entry in hosts
+    )
+
+
+def dcr_enabled():
+    """Registration is open: turned on, and no client allowlist closes it (mcp-auth D25)."""
+    return Setting().get(PluginSettings.DCR_ENABLED) and not Setting().get(
+        PluginSettings.CLIENT_HOSTS
+    )
 
 
 def get_issuer():

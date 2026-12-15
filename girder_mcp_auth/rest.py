@@ -35,7 +35,9 @@ from .settings import (
     PluginSettings,
     admin_refused,
     api_url,
+    client_allowed,
     continue_allowlist_problem,
+    dcr_enabled,
     get_issuer,
 )
 from .uri import LOOPBACK_HOSTS
@@ -334,7 +336,7 @@ class McpAuth(Resource):
     @access.public
     @describeRoute(Description('RFC 7591 dynamic client registration (public clients only).'))
     def register(self, params):
-        if not available() or not Setting().get(PluginSettings.DCR_ENABLED):
+        if not available() or not dcr_enabled():
             raise RestException('Not found.', 404)
         if ratelimit.over_limit('register', Setting().get(PluginSettings.DCR_RATE_LIMIT)):
             cherrypy.response.status = 429
@@ -386,8 +388,9 @@ class McpAuth(Resource):
         if not user or user.get('status', 'enabled') != 'enabled' or admin_refused(user):
             return INACTIVE
         mcp = token['mcp']
-        # A resource server removed from the settings is decommissioned: its tokens stop here.
-        if mcp['resource'] not in resource_servers():
+        # A resource server removed from the settings is decommissioned, and a client whose host
+        # is no longer allowed is cut off (D25): their tokens stop here.
+        if mcp['resource'] not in resource_servers() or not client_allowed(mcp['clientId']):
             return INACTIVE
         return {
             'active': True,

@@ -23,6 +23,15 @@ form#g-mcp-auth-settings-form(role="form")
     p.help-block.
       One per line: the server's URL exactly as users enter it in their MCP client, then a name
       shown to users. Tokens are only issued for these servers.
+  .form-group
+    label.control-label(for="g-mcp-auth-client-hosts") Allowed clients
+    textarea#g-mcp-auth-client-hosts.form-control(rows="3", placeholder="claude.ai")
+      = settings['mcp_auth.client_hosts'].join('\n')
+    p.help-block.
+      Leave empty to let any MCP client ask users for access. Otherwise only clients whose
+      metadata is published at one of these hosts can connect, one per line: #[code claude.ai]
+      is that host only, #[code *.example.org] its subdomains. A list also turns off dynamic
+      client registration, and removing a host cuts off its clients at once.
   .row
     .form-group.col-sm-4
       label.control-label(for="g-mcp-auth-access-lifetime") Access token lifetime (seconds)
