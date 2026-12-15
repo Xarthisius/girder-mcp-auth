@@ -1,0 +1,15 @@
+{
+    "name": "@girder/girder-plugin-mcp-auth",
+    "private": true,
+    "description": "Web client of girder-mcp-auth: connected apps on the account page, and the admin settings page.",
+    "type": "module",
+    "scripts": {
+        "build": "vite build",
+        "dev": "vite build --watch"
+    },
+    "license": "BSD-3-Clause",
+    "devDependencies": {
+        "pug": "^3.0.3",
+        "vite": "^8.0.0"
+    }
+}

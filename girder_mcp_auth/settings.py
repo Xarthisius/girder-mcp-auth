@@ -2,6 +2,8 @@ from girder.exceptions import ValidationException
 from girder.models.setting import Setting
 from girder.settings import SettingKey
 from girder.utility import setting_utilities
+from girder_oauth.rest import OAuth
+from girder_oauth.settings import PluginSettings as OAuthSettings
 
 from .uri import canonical_origin, canonical_resource, is_secure_or_loopback
 
@@ -214,3 +216,32 @@ def admin_refused(user):
 def api_url(issuer):
     """Base URL of this plugin's REST endpoints for an issuer."""
     return f'{issuer}/api/v1/mcp_auth'
+
+
+def continue_allowlist_problem():
+    """Why provider logins cannot return to ``/continue`` (mcp-auth D8), or None if they can.
+
+    Logged at load, and shown on the admin page.
+    """
+    if not Setting().get(PluginSettings.ENABLED):
+        return None
+    issuer = get_issuer()
+    if not issuer:
+        return 'mcp_auth is enabled but has no issuer: set %s, or core.server_root.' % (
+            PluginSettings.ISSUER
+        )
+    prefix = f'{api_url(issuer)}/continue'
+    allowed = Setting().get(OAuthSettings.ALLOWED_REDIRECTS)
+    if not allowed:
+        # Our flow would work, but every other OAuth redirect on the deployment stays open.
+        return (
+            '%s is empty, so OAuth logins accept any redirect target. Add %s to it, and the '
+            'prefixes your other clients use.' % (OAuthSettings.ALLOWED_REDIRECTS, prefix)
+        )
+    # The OAuth plugin's own matcher, so this check means exactly what its check will.
+    if not any(OAuth._redirectIsAllowed(f'{prefix}/requestId', entry) for entry in allowed):
+        return 'MCP logins through an OAuth provider will be refused: add %s to %s.' % (
+            prefix,
+            OAuthSettings.ALLOWED_REDIRECTS,
+        )
+    return None

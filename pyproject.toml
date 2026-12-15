@@ -44,9 +44,12 @@ mcp_auth = "girder_mcp_auth.plugin:McpAuthPlugin"
 
 [tool.setuptools.packages.find]
 include = ["girder_mcp_auth*"]
+# Namespace discovery would otherwise pick up web_client/node_modules.
+exclude = ["*.node_modules", "*.node_modules.*"]
 
 [tool.setuptools.package-data]
-girder_mcp_auth = ["templates/*.html"]
+# The web client ships built: build it (npm ci && npm run build in web_client/) before packaging.
+girder_mcp_auth = ["templates/*.html", "web_client/dist/*"]
 
 [tool.setuptools_scm]
 fallback_version = "0.0.0"

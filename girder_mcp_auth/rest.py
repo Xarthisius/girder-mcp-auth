@@ -12,7 +12,7 @@ from girder.exceptions import AccessException, RestException
 from girder.models.setting import Setting
 from girder.models.user import User
 
-from . import flow, pages
+from . import cimd, flow, pages
 from .models import McpClient, McpGrant
 from .pages import PageError
 from .scopes import mcp_scopes
@@ -25,7 +25,13 @@ from .server import (
     resource_servers,
     revoke_grant,
 )
-from .settings import PluginSettings, admin_refused, api_url, get_issuer
+from .settings import (
+    PluginSettings,
+    admin_refused,
+    api_url,
+    continue_allowlist_problem,
+    get_issuer,
+)
 from .uri import LOOPBACK_HOSTS
 
 INACTIVE = {'active': False}
@@ -143,6 +149,7 @@ class McpAuth(Resource):
         self.route('GET', ('introspect',), self.introspect)
         self.route('GET', ('grants',), self.listGrants)
         self.route('DELETE', ('grants', ':id'), self.deleteGrant)
+        self.route('GET', ('status',), self.status)
 
     # --- authorization code flow ---------------------------------------------------------------
 
@@ -371,14 +378,21 @@ class McpAuth(Resource):
     def listGrants(self):
         user = self.getCurrentUser()
         names = resource_servers()
+        offered = mcp_scopes()
         return [
             {
                 '_id': grant['_id'],
                 'clientId': grant['clientId'],
                 'clientName': grant.get('clientName'),
+                # Shown next to the self-chosen name, as on the consent page (R4); None for a DCR
+                # client, whose name nothing vouches for.
+                'clientHost': urlsplit(grant['clientId']).hostname
+                if cimd.is_cimd_client_id(grant['clientId'])
+                else None,
                 'resource': grant['resource'],
                 'resourceName': names.get(grant['resource'], grant['resource']),
                 'scope': grant['scope'],
+                'scopeNames': [offered[s].name if s in offered else s for s in grant['scope']],
                 'created': grant['created'],
                 'lastUsed': grant.get('lastUsed'),
             }
@@ -396,3 +410,15 @@ class McpAuth(Resource):
         if grant['userId'] != user['_id'] and not user['admin']:
             raise AccessException('This grant belongs to another user.')
         revoke_grant(grant['_id'])
+
+    @access.admin
+    @autoDescribeRoute(
+        Description('What the admin page shows: the issuer in effect and any setup problem.')
+    )
+    def status(self):
+        issuer = get_issuer()
+        return {
+            'issuer': issuer,
+            'continuePrefix': f'{api_url(issuer)}/continue' if issuer else None,
+            'problem': continue_allowlist_problem(),
+        }

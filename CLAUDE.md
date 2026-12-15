@@ -18,6 +18,7 @@
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -e '.[test]'
+(cd girder_mcp_auth/web_client && npm ci && npm run build)   # the plugin will not load without it
 .venv/bin/pytest          # needs MongoDB on localhost:27017
 .venv/bin/ruff check girder_mcp_auth tests examples && .venv/bin/ruff format girder_mcp_auth tests examples
 ```

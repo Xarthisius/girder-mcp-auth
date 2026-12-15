@@ -39,6 +39,15 @@ jobs:
       with:
         enable-cache: true
         cache-dependency-glob: pyproject.toml
+    - name: Set up Node
+      uses: actions/setup-node@v5
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: girder_mcp_auth/web_client/package-lock.json
+    - name: Build the web client
+      working-directory: girder_mcp_auth/web_client
+      run: npm ci && npm run build
     - name: Install
       run: |
         uv venv --python ${{ matrix.python-version }}

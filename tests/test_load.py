@@ -1,13 +1,10 @@
-import logging
-
 import pytest
 from girder.models.setting import Setting
 from girder.models.token import Token
 from girder_oauth.settings import PluginSettings as OAuthSettings
 
 from girder_mcp_auth.models import ALL_MODELS
-from girder_mcp_auth.plugin import check_continue_allowlist
-from girder_mcp_auth.settings import PluginSettings
+from girder_mcp_auth.settings import PluginSettings, continue_allowlist_problem
 
 pytestmark = pytest.mark.plugin('mcp_auth')
 
@@ -55,22 +52,16 @@ def test_oauth_plugin_loaded(server):
 
 @pytest.mark.usefixtures('enabled')
 class TestAllowlist:
-    def test_missing_issuer(self, caplog):
+    def test_missing_issuer(self):
         Setting().set(PluginSettings.ISSUER, '')
-        with caplog.at_level(logging.ERROR):
-            assert check_continue_allowlist() is False
-        assert 'no issuer' in caplog.text
+        assert 'no issuer' in continue_allowlist_problem()
 
-    def test_empty_allowlist(self, caplog):
-        with caplog.at_level(logging.ERROR):
-            assert check_continue_allowlist() is False
-        assert CONTINUE in caplog.text
+    def test_empty_allowlist(self):
+        assert CONTINUE in continue_allowlist_problem()
 
-    def test_wrong_allowlist(self, caplog):
+    def test_wrong_allowlist(self):
         Setting().set(OAuthSettings.ALLOWED_REDIRECTS, ['https://girder.example.org/app'])
-        with caplog.at_level(logging.ERROR):
-            assert check_continue_allowlist() is False
-        assert 'will be refused' in caplog.text
+        assert 'will be refused' in continue_allowlist_problem()
 
     @pytest.mark.parametrize(
         'entry',
@@ -82,8 +73,21 @@ class TestAllowlist:
     )
     def test_allowed(self, entry):
         Setting().set(OAuthSettings.ALLOWED_REDIRECTS, [entry])
-        assert check_continue_allowlist() is True
+        assert continue_allowlist_problem() is None
+
+    def test_status_for_the_admin_page(self, server, admin, user):
+        status = server.request('/mcp_auth/status', user=admin).json
+        assert status['issuer'] == 'https://girder.example.org'
+        assert status['continuePrefix'] == CONTINUE
+        assert CONTINUE in status['problem']
+        assert server.request('/mcp_auth/status', user=user).status_int == 403
 
 
 def test_disabled_skips_check(server):
-    assert check_continue_allowlist() is True
+    assert continue_allowlist_problem() is None
+
+
+def test_web_client_is_served(server):
+    """The grants tab and admin page ship as one bundle, which the web app loads."""
+    files = server.request('/system/plugin_static_files').json
+    assert any('plugin_static/mcp_auth/girder-plugin-mcp-auth.umd.cjs' in js for js in files['js'])

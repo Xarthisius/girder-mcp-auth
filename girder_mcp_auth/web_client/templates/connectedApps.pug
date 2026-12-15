@@ -1,0 +1,28 @@
+if grants.length
+  table.table.table-condensed
+    thead
+      tr
+        th App
+        th MCP server
+        th Access
+        th Last active
+        th
+    tbody
+      each grant in grants
+        tr
+          td
+            //- The app's own name never stands alone: anyone can call their app "Claude" (R4).
+            strong= grant.clientName || grant.clientId
+            if !grant.clientHost
+              |  
+              span.label.label-default(title="This app registered itself; nothing checks its name.") unverified
+            else if grant.clientHost !== grant.clientName
+              |  from #{grant.clientHost}
+          td= grant.resourceName
+          td= grant.scopeNames.join(', ')
+          td= grant.lastUsed ? formatDate(grant.lastUsed, DATE_MINUTE) : 'never'
+          td
+            button.g-mcp-auth-disconnect.btn.btn-sm.btn-danger(type="button", data-id=grant._id)
+              | Disconnect
+else
+  p.g-mcp-auth-no-grants No apps are connected to your account.
