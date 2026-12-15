@@ -7,7 +7,13 @@ import cherrypy
 from authlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
 from girder.api import access
 from girder.api.describe import Description, autoDescribeRoute, describeRoute
-from girder.api.rest import Resource, getBodyJson, getCurrentToken, setResponseHeader
+from girder.api.rest import (
+    Resource,
+    disableAuditLog,
+    getBodyJson,
+    getCurrentToken,
+    setResponseHeader,
+)
 from girder.exceptions import AccessException, RestException
 from girder.models.setting import Setting
 from girder.models.user import User
@@ -362,6 +368,7 @@ class McpAuth(Resource):
             'reported as <code>{"active": false}</code>.'
         )
     )
+    @disableAuditLog  # called on every resource-server cache miss; nothing worth keeping
     def introspect(self):
         setResponseHeader('Cache-Control', 'no-store')
         if not available():

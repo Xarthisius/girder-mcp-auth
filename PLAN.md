@@ -206,6 +206,8 @@ unreleased redaction masks `refresh_token` and `token`, but not `code` or `code_
 filter on `auditLogger` (`ratelimit.mask_secrets`) masks them in our routes' request records. Not
 `@disableAuditLog`: that drops failed attempts too, and misses a request Girder refuses before
 the handler runs (a repeated parameter), which it logs in full.
+`/introspect` is `@disableAuditLog`: resource servers call it on every cache miss, and its
+record would say nothing (the token is in a header).
 Deliberately no per-IP limit on `/token`: claude.ai refreshes from Anthropic's shared egress, so
 one would throttle all its users together; instead `/token` and `/revoke` never fetch a
 `client_id` URL not already cached (only `/authorize` does; a cached one still refreshes, so

@@ -131,6 +131,14 @@ def test_secrets_are_masked_in_the_request_log(server, user, provider, audited):
     assert tokens['refresh_token'] not in str(audited)
 
 
+def test_introspection_is_not_logged(server, user, make_mcp_token, audited):
+    token = make_mcp_token(user)
+    assert server.request('/mcp_auth/introspect', token=token['_id']).json['active'] is True
+    assert requests_logged(audited, 'introspect') == []
+    assert server.request('/mcp_auth/grants', user=user).status_int == 200
+    assert requests_logged(audited, 'grants')  # the other endpoints still are
+
+
 def test_refused_repeated_parameter_is_masked(server, user, provider, audited):
     """Girder refuses a repeated parameter before our handler runs, and logs the request."""
     tokens = issue_tokens(server, user)
