@@ -1,11 +1,15 @@
 name: Release
 
-# Push a tag such as v0.1.0 on main: the tests run on it, then the wheel and sdist (with the
-# built web client, which git does not hold) are attached to a GitHub release of that name.
+# Push a tag such as v0.1.0 on main: the tests run on it, then the wheel and sdist they built
+# (with the web client, which git does not hold) are attached to a GitHub release of that name.
+# A tag with letters in its version, such as v0.2.0rc1, makes a pre-release.
 on:
   push:
     tags:
       - "v*"
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -21,26 +25,18 @@ jobs:
     - name: Checkout repo
       uses: actions/checkout@v7
       with:
-        fetch-depth: 0  # setuptools-scm reads the version from the tag
-    - name: Set up uv
-      uses: astral-sh/setup-uv@v7
-    - name: Set up Node
-      uses: actions/setup-node@v5
+        fetch-depth: 0
+    - name: Check the tag is on main
+      run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+    - name: Download the wheel and sdist
+      uses: actions/download-artifact@v8
       with:
-        node-version: 22
-        cache: npm
-        cache-dependency-path: girder_mcp_auth/web_client/package-lock.json
-    - name: Build the web client
-      working-directory: girder_mcp_auth/web_client
-      run: npm ci && npm run build
-    - name: Build the wheel and sdist
-      run: uv build
-    - name: Check the wheel
-      # Without the web client the plugin does not load; the version must be the tag's.
-      run: |
-        wheel=dist/girder_mcp_auth-${GITHUB_REF_NAME#v}-py3-none-any.whl
-        unzip -l "$wheel" | grep -q 'girder_mcp_auth/web_client/dist/'
+        name: dist
+        path: dist/
     - name: Create the release
       env:
         GH_TOKEN: ${{ github.token }}
-      run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+      run: |
+        prerelease=
+        [[ ${GITHUB_REF_NAME#v} == *[a-z]* ]] && prerelease=--prerelease
+        gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes $prerelease

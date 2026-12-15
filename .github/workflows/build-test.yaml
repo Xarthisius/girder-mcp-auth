@@ -31,6 +31,8 @@ jobs:
     steps:
     - name: Checkout repo
       uses: actions/checkout@v7
+      with:
+        fetch-depth: 0  # setuptools-scm reads the version from the tags
     - name: Set up Python
       uses: actions/setup-python@v7
       with:
@@ -66,3 +68,13 @@ jobs:
       uses: codecov/codecov-action@v7
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
+    - name: Build the wheel and sdist
+      # The release publishes this build; without the web client the plugin does not load.
+      run: |
+        uv build
+        unzip -l dist/*.whl | grep -q 'girder_mcp_auth/web_client/dist/'
+    - name: Upload the wheel and sdist
+      uses: actions/upload-artifact@v7
+      with:
+        name: dist
+        path: dist/
