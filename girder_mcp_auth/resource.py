@@ -3,7 +3,7 @@
 Needs the ``resource`` extra. Must not import Girder: MCP servers run as separate services
 (mcp-auth D11). The ``mcp`` SDK does most of the work — protected-resource metadata (RFC 9728),
 ``401``/``403`` with ``WWW-Authenticate``, expiry and audience checks; this module supplies the
-token verifier and a Girder client acting as the caller.
+token verifier, the ``scope`` those challenges lack, and a Girder client acting as the caller.
 """
 
 import hashlib
@@ -91,6 +91,34 @@ class IntrospectionVerifier:
         )
 
 
+class ScopeChallenge:
+    """ASGI middleware naming the server's scopes in its ``401``/``403`` challenges, as the MCP spec
+    asks; the SDK leaves ``scope`` out. A client steps up a token missing one only when the ``403``
+    names them (the MCP Inspector; checked in P4)."""
+
+    def __init__(self, app, scopes):
+        self.app = app
+        self.param = f', scope="{" ".join(scopes)}"'.encode()
+
+    async def __call__(self, scope, receive, send):
+        async def send_with_scopes(message):
+            if message['type'] == 'http.response.start' and message['status'] in (401, 403):
+                message['headers'] = [
+                    (key, value + self.param if self._lacks_scope(key, value) else value)
+                    for key, value in message.get('headers', [])
+                ]
+            await send(message)
+
+        await self.app(scope, receive, send_with_scopes)
+
+    @staticmethod
+    def _lacks_scope(key, value):
+        # Only the SDK's Bearer challenges, and not once a later SDK names the scopes itself.
+        return (
+            key == b'www-authenticate' and value.startswith(b'Bearer ') and b'scope=' not in value
+        )
+
+
 class GirderMCPServer(MCPServer):
     """An ``MCPServer`` whose callers are users of one Girder.
 
@@ -106,6 +134,7 @@ class GirderMCPServer(MCPServer):
 
     def __init__(self, name, *, girder_url, resource_url, scopes, api_url=None, **kwargs):
         self.issuer = canonical_origin(girder_url)
+        self.scopes = list(scopes)
         self.api_url = (api_url or f'{girder_url.rstrip("/")}/api/v1').rstrip('/')
         super().__init__(
             name,
@@ -114,11 +143,16 @@ class GirderMCPServer(MCPServer):
                 # Exactly the plugin's issuer: clients compare the two as strings (RFC 8414).
                 issuer_url=self.issuer,
                 resource_server_url=resource_url,
-                required_scopes=list(scopes),
+                required_scopes=self.scopes,
                 validate_token_resource=True,
             ),
             **kwargs,
         )
+
+    def streamable_http_app(self, **kwargs):
+        app = super().streamable_http_app(**kwargs)
+        app.add_middleware(ScopeChallenge, scopes=self.scopes)
+        return app
 
     def girder(self):
         """A Girder client acting as the caller of the current tool, with only their token's

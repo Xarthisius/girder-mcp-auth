@@ -426,6 +426,16 @@ def test_another_account(server, user, admin, provider):
     assert McpGrant().findOne()['userId'] == user['_id']
 
 
+def test_back_to_consent_after_another_account_signs_in_again(server, user, admin, provider):
+    """Back from the provider after "Use another account" is no dead end (seen in P4)."""
+    browser = Browser(server, {'girderToken': Token().createToken(admin)['_id']})
+    refused = browser.follow(browser.authorize())
+    browser.consent(refused, decision='switch')
+    resp = browser.get(f'/mcp_auth/consent/{latest_request_id()}')
+    assert resp.status_int == 302
+    assert resp.headers['Location'].startswith('https://idp.example/')
+
+
 @pytest.mark.parametrize('providers', [[], ['fake']])
 def test_declined_session_is_not_taken_again(server, user, admin, provider, providers):
     """The browser's session, still the declined account, is not taken again: a password user
@@ -484,6 +494,37 @@ def test_revocation(server, user, provider):
         '/mcp_auth/revoke', method='POST', params={'token': 'nope', 'client_id': CLI_CLIENT}
     )
     assert unknown.status_int == 200
+
+
+def test_revoking_old_tokens_spares_a_new_sign_in(server, user, provider):
+    """A client that signs in again (say, for more scopes) revokes its old tokens; the new ones,
+    under the same grant, keep working (seen with Claude Code in P4)."""
+    old = issue_tokens(server, user)
+    new = issue_tokens(server, user)
+    for token in (old['access_token'], old['refresh_token']):
+        revoke = {'token': token, 'client_id': CLI_CLIENT}
+        assert server.request('/mcp_auth/revoke', method='POST', params=revoke).status_int == 200
+    assert Token().findOne({'_id': old['access_token']}) is None
+    assert Token().findOne({'_id': new['access_token']}) is not None
+    assert refresh(server, new['refresh_token']).status_int == 200
+
+
+def test_tokens_from_before_chains(server, user, provider):
+    """Tokens issued before chains have no chainId: a refresh starts one, and revoking one spares
+    chains started since."""
+    old = issue_tokens(server, user)
+    Token().update({'_id': old['access_token']}, {'$unset': {'mcp.chainId': ''}})
+    McpRefreshToken().update({}, {'$unset': {'chainId': ''}})
+    new = issue_tokens(server, user)
+    revoke = {'token': old['access_token'], 'client_id': CLI_CLIENT}
+    assert server.request('/mcp_auth/revoke', method='POST', params=revoke).status_int == 200
+    assert Token().findOne({'_id': new['access_token']}) is not None
+
+    older = issue_tokens(server, user)
+    McpRefreshToken().update({}, {'$unset': {'chainId': ''}})
+    resp = refresh(server, older['refresh_token'])
+    assert resp.status_int == 200
+    assert Token().findOne({'_id': resp.json['access_token']})['mcp']['chainId'] is not None
 
 
 def test_grants_list_and_disconnect(server, user, provider):

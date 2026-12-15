@@ -15,7 +15,7 @@ from girder.models.token import Token
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
-from girder_mcp_auth.resource import GirderMCPServer, IntrospectionVerifier
+from girder_mcp_auth.resource import GirderMCPServer, IntrospectionVerifier, ScopeChallenge
 from girder_mcp_auth.settings import PluginSettings
 
 from .conftest import Browser, exchange
@@ -205,7 +205,36 @@ def test_refusals(mcp_server, user, make_mcp_token, token_args, status):
         mcp_server, json={'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}, headers=headers
     )
     assert resp.status_code == status
-    assert 'resource_metadata="' in resp.headers['WWW-Authenticate']
+    challenge = resp.headers['WWW-Authenticate']
+    assert 'resource_metadata="' in challenge
+    assert f'scope="{" ".join(SCOPES)}"' in challenge  # what the client must ask for (step-up)
+
+
+@pytest.mark.parametrize(
+    ('challenge', 'expected'),
+    [
+        (b'Bearer error="invalid_token"', b'Bearer error="invalid_token", scope="a b"'),
+        (b'Bearer scope="c"', b'Bearer scope="c"'),  # a later SDK naming them itself
+        (b'Basic realm="x"', b'Basic realm="x"'),  # not a Bearer challenge
+    ],
+)
+def test_scope_challenge(challenge, expected):
+    async def app(scope, receive, send):
+        await send(
+            {
+                'type': 'http.response.start',
+                'status': 401,
+                'headers': [(b'www-authenticate', challenge)],
+            }
+        )
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(ScopeChallenge(app, ['a', 'b'])({}, None, send))
+    assert sent[0]['headers'] == [(b'www-authenticate', expected)]
 
 
 @pytest.mark.parametrize('token', ['tök'.encode('latin-1'), b' abc'])

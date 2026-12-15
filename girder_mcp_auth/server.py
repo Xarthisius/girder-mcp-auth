@@ -27,6 +27,7 @@ from authlib.oauth2.rfc7591 import ClientRegistrationEndpoint
 from authlib.oauth2.rfc7591.errors import InvalidRedirectURIError
 from authlib.oauth2.rfc7636 import CodeChallenge
 from authlib.oauth2.rfc9207 import IssuerParameter
+from bson import ObjectId
 from girder.exceptions import AccessException, ValidationException
 from girder.models.setting import Setting
 from girder.models.token import Token
@@ -72,6 +73,7 @@ class GirderOAuth2Request(OAuth2Request):
         # Filled in by our grants; read by save_token / save_authorization_code.
         self.mcp_resource = None
         self.mcp_grant_id = None
+        self.mcp_chain_id = None
         self.mcp_chain_started = None
 
     @property
@@ -298,6 +300,9 @@ class AuthorizationCodeGrant(grants.AuthorizationCodeGrant):
             raise InvalidTargetError('resource does not match the authorization request.')
         request.mcp_resource = code['resource']
         request.mcp_grant_id = code['grantId']
+        # Each code starts a chain: its tokens and every refresh of them. One grant (consent) can
+        # hold several, e.g. after the client signs in again for more scopes.
+        request.mcp_chain_id = ObjectId()
         request.mcp_chain_started = utcnow()
 
 
@@ -340,6 +345,8 @@ class RefreshTokenGrant(grants.RefreshTokenGrant):
             raise InvalidTargetError('resource does not match the grant.')
         request.mcp_resource = doc['resource']
         request.mcp_grant_id = doc['grantId']
+        # A token from before chains (P4) starts one now, rather than failing after it is spent.
+        request.mcp_chain_id = doc.get('chainId') or ObjectId()
         request.mcp_chain_started = doc['chainStarted']
         return RefreshToken(doc)
 
@@ -437,6 +444,7 @@ class Server(AuthorizationServer):
             'clientId': request.client.get_client_id(),
             'resource': request.mcp_resource,
             'grantId': request.mcp_grant_id,
+            'chainId': request.mcp_chain_id,
         }
         Token().save(access)
         token['access_token'] = access['_id']
@@ -453,6 +461,7 @@ class Server(AuthorizationServer):
                     'clientId': request.client.get_client_id(),
                     'resource': request.mcp_resource,
                     'scope': scopes,
+                    'chainId': request.mcp_chain_id,
                     'chainStarted': request.mcp_chain_started,
                     'created': now,
                     'expires': min(now + sliding, request.mcp_chain_started + cap),
@@ -504,9 +513,14 @@ class Revocation(RevocationEndpoint):
         return RefreshToken(refresh) if refresh else None
 
     def revoke_token(self, token, request):
-        # Either kind ends the whole chain: the client asked to be signed out (RFC 7009 §2.1).
-        grantId = token['mcp']['grantId'] if 'mcp' in token else token['grantId']
-        revoke_grant_tokens(grantId)
+        # Either kind ends its chain (RFC 7009 §2.1), and only that: a client that signed in again
+        # revokes its old tokens, which must not take the new ones with them (seen in P4).
+        ref = token.get('mcp', token)
+        # A token from before chains has none: None matches the grant's other such tokens, never
+        # a chain started since.
+        query = {'grantId': ref['grantId'], 'chainId': ref.get('chainId')}
+        Token().removeWithQuery({f'mcp.{k}': v for k, v in query.items()})
+        McpRefreshToken().removeWithQuery(query)
 
 
 #: A DCR client with no grant this long after registering is deleted (D13).
