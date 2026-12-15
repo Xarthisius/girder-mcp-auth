@@ -8,6 +8,7 @@ S256-only PKCE, and ``iss`` on errors raised before the hooked response path.
 import datetime
 import hashlib
 import secrets
+import time
 from urllib.parse import parse_qs, urlsplit
 
 from authlib.oauth2 import AuthorizationServer, OAuth2Request
@@ -533,9 +534,10 @@ class Registration(ClientRegistrationEndpoint):
     def generate_client_info(self, request):
         # Public clients only (D6): no secret at all. A "client_secret": null fails the TypeScript
         # SDK's schema (the MCP Inspector), and RFC 7591 needs the expiry only with a secret.
-        info = super().generate_client_info(request)
-        del info['client_secret'], info['client_secret_expires_at']
-        return info
+        return {
+            'client_id': self.generate_client_id(request),
+            'client_id_issued_at': int(time.time()),
+        }
 
     def save_client(self, client_info, client_metadata, request):
         uris = client_metadata.get('redirect_uris')

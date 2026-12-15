@@ -1,5 +1,3 @@
-from urllib.parse import urlsplit
-
 from girder.exceptions import ValidationException
 from girder.models.setting import Setting
 from girder.settings import SettingKey
@@ -110,20 +108,15 @@ def _validateInt(doc, low, high):
 def _validateIssuer(doc):
     value = doc['value'].strip()
     if value:
+        # A bare origin: nothing beyond it, not even credentials, which canonical_resource refuses.
         try:
             origin = canonical_origin(value)
+            bare = canonical_resource(value) == origin
         except ValueError:
-            raise ValidationException('Issuer must be an absolute URL.', 'value') from None
-        parts = urlsplit(value)
-        if (
-            parts.path.strip('/')
-            or parts.query
-            or parts.fragment
-            or parts.username
-            or parts.password
-        ):
+            bare = False
+        if not bare:
             raise ValidationException(
-                'Issuer must be a bare origin (scheme://host[:port]) with no path.', 'value'
+                'Issuer must be a bare http(s) origin (scheme://host[:port]) with no path.', 'value'
             )
         if not is_secure_or_loopback(origin):
             raise ValidationException('Issuer must use https.', 'value')
