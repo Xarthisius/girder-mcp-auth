@@ -25,7 +25,7 @@ mcp = GirderMCPServer(
     'Girder example',
     girder_url=os.environ['GIRDER_URL'],
     resource_url=MCP_URL,
-    scopes=['core.user_info.read', 'core.data.read'],
+    scopes=['core.user_info.read'],
     api_url=os.environ.get('GIRDER_API_URL'),
 )
 
@@ -41,7 +41,8 @@ def whoami() -> dict:
     }
 
 
-@mcp.tool()
+# Needs more than sign-in asked for: the first call asks the user for it.
+@mcp.tool(scopes=['core.data.read'])
 def list_my_folders() -> list[dict]:
     """The top-level folders in your Girder account."""
     userId = get_access_token().subject  # the token names its user: no user/me round trip
