@@ -24,15 +24,16 @@
   rotation with reuse detection, revocation, grant management, user-removal cleanup. P3 done
   (2026-12-14): `girder_mcp_auth.resource` and `examples/whoami_server.py` (also an image,
   `examples/Dockerfile`), tested end to end in CI and run through the MCP Inspector on
-  `deploy-dev` — register, sign in, consent, token, tool calls. P4 started (2026-12-15): Claude
-  Code passes everything but step-up, which it does not do (see the [P4 table](#p4--real-client-matrix)).
+  `deploy-dev` — register, sign in, consent, token, tool calls. P4 done locally (2026-12-15):
+  Claude Code and the Inspector pass discover → revoke, step-up included once the `403` names
+  the scopes; two bugs found and fixed (see the [P4 table](#p4--real-client-matrix)).
   A security review of P1–P2
   (2026-12-14, two rounds) fixed token-lifecycle races, decommissioned resources and scopes,
   a cookie bomb and DCR exhaustion; what it left for later is under
   [Security review](#security-review-2026-12-14).
-- **Next action:** P4 — refresh, step-up and revoke in the MCP Inspector; then P5. claude.ai is
-  **deferred** (2026-12-15): it needs a publicly reachable host or a tunnel (P0.1), so it is done
-  later, before P7, and until then D18's lenient case stays.
+- **Next action:** P5. claude.ai is **deferred** (2026-12-15): it needs a publicly reachable
+  host or a tunnel (P0.1), so it is done later, before P7, and until then D18's lenient case
+  stays.
 - **Conventions:** `CLAUDE.md` — ease of understanding first, use libraries, less code.
 - **Blocked on:** nothing.
 - **Minimum Girder version: 5.0.25** — the first release with the OAuth plugin's
@@ -143,7 +144,9 @@ server can install the resource library alone — with the `resource` extra (`mc
 Smaller P2 choices: a missing `scope` is `invalid_scope` (the resource library always sends one);
 a client with no `grant_types` may still refresh; CIMD documents are cached for a fixed hour, with
 a day of grace if a refetch fails (not per `Cache-Control` — simpler, and enough); RFC 7009
-revocation of either token ends every token of that grant but keeps the consent, while refresh
+revocation of either token ends its *chain* — the tokens descended from one code, `chainId` on
+both kinds (P4: a client that signs in again revokes its old tokens, and the grant, which is the
+consent, may hold the new chain too) — and keeps the consent, while refresh
 reuse (D5) deletes the grant itself — consent included, so a racing request cannot survive it;
 codes and refresh tokens are spent atomically on first presentation (even a failed one), and
 `save_token` re-checks the grant after saving, so nothing outlives a revoked grant; every token
@@ -163,7 +166,7 @@ leaves every other OAuth redirect on the deployment open).
 ## What the resource library provides
 
 `girder_mcp_auth.resource` (the `resource` extra) — **not** Girder. The `mcp` SDK (2.3) already
-does most of a resource server; the module adds what is Girder-specific, about 90 lines:
+does most of a resource server; the module adds what is Girder-specific, about 110 lines:
 
 - `GirderMCPServer(name, *, girder_url, resource_url, scopes, api_url=None)`, an `MCPServer`
   wired to the verifier below. `girder_url` may carry the path Girder is served under: the issuer
@@ -190,9 +193,11 @@ does most of a resource server; the module adds what is Girder-specific, about 9
 - HTTP goes through `httpx2`, which `mcp` already depends on, so an MCP server installs no second
   HTTP library. (The plugin's CIMD fetch uses `httpx`.)
 
-Left out of the first plan, on purpose (P4 checks the first two):
-- **`scope=` in `WWW-Authenticate`.** The SDK does not send it; every client in the P0.1 table
-  falls back to the metadata's `scopes_supported`, which lists every scope the server needs.
+- `ScopeChallenge`: middleware adding `scope="<the server's scopes>"` to the SDK's `401`/`403`
+  challenges, which the SDK leaves out. Added in P4: without it neither the Inspector nor Claude
+  Code steps up — they refresh with the scopes they have and give up.
+
+Left out of the first plan, on purpose (P4 checked the first):
 - **Metadata at the host root.** The `401` names the path-inserted URL, which clients read first.
 - **`require_scope("…")` per tool.** Servers require every scope their tools need up front (open
   item 2), so the SDK's server-wide `403` already covers it.
@@ -207,7 +212,7 @@ Left out of the first plan, on purpose (P4 checks the first two):
 | P1 | Plugin skeleton: collections + indexes, settings, scope registry (D4), metadata endpoint at host root, self-introspection (D15), allowlist check at load | **done** 2026-12-14 | 66 tests, 97% line coverage; metadata passes authlib's RFC 8414 + 9207 validators (`tests/test_metadata.py`), and both it and introspection answer through Girder's real ASGI app (`asgiBoundServer`) |
 | P2 | Flows: registration, authorize → login (D8: session cookie, provider chooser, `auth_callback.after` hook) → consent with browser binding (D14), token (code + PKCE, refresh rotation + reuse detection, `verifyLogin` on refresh), revocation, user-removal cleanup (D16); CIMD fetch (D13), `iss` (D17), `resource` binding (D18) | **done** 2026-12-14 (`tests/test_flow.py`, `test_registration.py`, `test_cimd.py`; 119 tests, 94% lines) | pytest-girder tests drive the full flow with a fake OAuth provider, including: the D14 attack fails; no `Token` is minted during login; existing web session survives; `state` format test; disabled user cannot refresh |
 | P3 | Resource library + example server | **done** 2026-12-14 | `tests/test_resource.py` (real Girder + real MCP server, incl. a token from the full flow calling a tool); the web MCP Inspector against `deploy-dev` (example image behind Traefik, Girder at `girder.local.xarthisius.xyz`): DCR, provider sign-in as a non-admin, consent, token, `whoami` and `list_my_folders` work |
-| P4 | Real-client matrix on a `deploy-dev` (claude.ai needs a publicly reachable one, see P0.1): claude.ai custom connector, Claude Code, MCP Inspector (+ any other client a project names) | in progress: Claude Code done 2026-12-15; claude.ai deferred (public host) | a table here: client × {discover, register, login, call, refresh, step-up, revoke}, plus: does each send `resource` (D18), and claude.ai's CIMD `client_id` |
+| P4 | Real-client matrix on a `deploy-dev` (claude.ai needs a publicly reachable one, see P0.1): claude.ai custom connector, Claude Code, MCP Inspector (+ any other client a project names) | **done locally** 2026-12-15 (Claude Code, Inspector); claude.ai deferred (public host) | a table here: client × {discover, register, login, call, refresh, step-up, revoke}, plus: does each send `resource` (D18), and claude.ai's CIMD `client_id` |
 | P5 | Grants UI (Girder web-client plugin page, following the "`girder` global, no runtime import of `@girder/core`" rule) + admin settings page | not started | a user can see and revoke a client; a revoked client's next call is 401 within the cache window |
 | P6 | Hardening: rate limits, DCR caps + GC and CIMD SSRF guard (D13), audit log of grant/revoke/refresh-reuse events, threat-model review against the MCP spec's security-best-practices page | not started | review notes here |
 | P7 | Release: versioned package, adopter guide (README), first adopter (SIVACOR) on `deploy-dev` | not started | SIVACOR's 12-P4 passes |
@@ -226,15 +231,27 @@ example server's logs.
 | `resource` (D18) | ✅ sent on `/authorize`, verbatim from PRM | ✅ | |
 | login | ✅ session account (an admin) refused (D20) → Use another account → Globus → consent | ✅ | |
 | call | ✅ `whoami`, `list_my_folders` | ✅ | |
-| refresh | ✅ access token expired in Mongo: 401 → `/token` → retry, no browser; old refresh token spent | not tried | |
-| step-up | ❌ on `403 insufficient_scope` it **refreshes** (same scopes) and retries, twice, then gives up; never re-authorizes | SDK does it (P0.1); not tried | |
-| revoke | ✅ grant deleted: next call 401, refresh `invalid_grant`, Claude Code asks to sign in again | not tried | |
+| refresh | ✅ access token expired in Mongo: 401 → `/token` → retry, no browser; old refresh token spent | ✅ (its P3 token aged out): 401 → `/token` → retry | |
+| step-up | ✅ once the `403` names the scopes: re-authorizes for all of them, then revokes its old tokens | ✅ once the `403` names the scopes: re-authorizes, consent, retry | |
+| revoke | ✅ grant deleted: next call 401, refresh `invalid_grant`, Claude Code asks to sign in again | not tried (same server path) | |
 
-Found and fixed: Back to the consent page after **Use another account** was a 400 dead end ("Sign-in
-did not complete"); it now sends the browser to sign in again (`test_back_to_consent_after_another_account_signs_in_again`).
-Not seen: refresh reuse by a benign double refresh (R11), and any need for CORS (R14) — Claude Code
-calls `/token` from the CLI. Consequences: D18's lenient case stays until claude.ai is checked;
-open item 2 is answered for Claude Code.
+Found and fixed (2026-12-15):
+- Back to the consent page after **Use another account** was a 400 dead end ("Sign-in did not
+  complete"); it now sends the browser to sign in again
+  (`test_back_to_consent_after_another_account_signs_in_again`).
+- **Step-up never happened**: on `403 insufficient_scope` both clients refreshed with the scopes
+  they had, retried and gave up. The Inspector (2.13.0, read in its source) takes the scopes to
+  ask for only from the challenge's `scope`, which the SDK does not send. `ScopeChallenge` adds it.
+- **Revoking old tokens killed new ones.** After re-authorizing, Claude Code revokes its old
+  access and refresh tokens; revocation ended every token of the grant, and the new sign-in had
+  widened that same grant, so its fresh token died too (the tool then saw Girder answer `user/me`
+  anonymously within the 60 s cache, D15). Revocation now ends only the token's chain
+  (`test_revoking_old_tokens_spares_a_new_sign_in`).
+
+Not seen: refresh reuse by a benign double refresh (R11), and any need for CORS (R14) — both
+clients call `/token` outside a browser. Seen, harmless: after a new token Claude Code probes
+`/.well-known/oauth-protected-resource` at Girder's root (404). D18's lenient case stays until
+claude.ai is checked.
 
 ### P0 — what must be verified before building
 
@@ -258,7 +275,7 @@ open item 2 is answered for Claude Code.
    | `resource` (8707) | not documented — **check in P4** | sent on authorize (P4) | sent, verbatim from PRM, on authorize and token |
    | scopes | `WWW-Authenticate` `scope`, else PRM `scopes_supported`; adds `offline_access` if AS lists it | same; `oauth.scopes` overrides | same; adds `offline_access` if AS lists it |
    | refresh | on 401 and up to 5 min before expiry; `invalid_grant` = sign in again | on 401, then retries once | yes |
-   | step-up | not documented — **check in P4** | **no**: refreshes and retries, then gives up (P4) | yes: union of scopes, re-authorize, 1 retry |
+   | step-up | not documented — **check in P4** | re-authorizes with the `403`'s `scope`; without it, refreshes and gives up (P4) | yes: union of scopes, re-authorize, 1 retry |
    | `iss` (9207) | not documented | not documented | enforced |
    | other | only the first `authorization_servers` entry; a 401 is needed to start sign-in; endpoints time out at 10 s (refresh 30 s); calls from Anthropic's egress range, **public HTTPS on 443 only** | `-p` / Agent SDK cannot run the flow; a configured `Authorization` header disables OAuth | — |
 
@@ -324,8 +341,9 @@ open item 2 is answered for Claude Code.
    token, D10/D15); the consent page and the grant listing both name the resource server.
 2. **Step-up / scope expansion.** A client asking later for a scope it was not granted gets a new
    consent screen. The TS SDK (Inspector) does this; Anthropic documents nothing for claude.ai or
-   Claude Code — P4 checks (Claude Code does not, 2026-12-15), and if they do not, adopters should request every scope a server's
-   tools need up front (`WWW-Authenticate` `scope` on the first 401).
+   Claude Code. **P4: Claude Code and the Inspector both do, but only when the `403` names the
+   scopes** (`ScopeChallenge`). Servers still require every scope up front (one server-wide
+   list); a server that adds a scope later gets a new consent screen, not an error.
 3. **Password-only accounts — decided in P2.** The chooser page says to sign in to the site in
    another tab and links to `/continue/<requestId>`, which picks up that web session. No password
    form of our own.
@@ -388,6 +406,7 @@ Nothing released. Built so far:
   `pages.py` + `templates/` (Jinja2, autoescaped, CSP, no framing).
 - P3 — `resource.py` (`GirderMCPServer`, `IntrospectionVerifier`), `examples/whoami_server.py`,
   `examples/Dockerfile`.
+- P4 — `ScopeChallenge` in `resource.py`; revocation per chain (`chainId`); the Back fix.
 
 ## What was verified, and how
 
