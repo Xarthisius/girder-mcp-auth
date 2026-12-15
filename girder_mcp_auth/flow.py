@@ -1,9 +1,8 @@
 """The pending authorization request between /authorize and the code (mcp-auth D8, D14).
 
 A request is bound to the browser that started it: the browser holds a random ID in a cookie,
-and the request stores its hash. The cookie's path is the API root, so the browser also sends it
-to the OAuth provider's callback: an identity is recorded on a request only from the browser
-that started it.
+and the request stores its hash. The browser also sends the cookie to the OAuth provider's
+callback: an identity is recorded on a request only from the browser that started it.
 """
 
 import datetime
@@ -25,14 +24,26 @@ from .server import hash_secret, utcnow
 from .settings import api_url, get_issuer
 
 REQUEST_LIFETIME = datetime.timedelta(minutes=15)
-#: One cookie per browser, not per request, so a page that opens /authorize again and again
-#: cannot grow the browser's /api/v1 cookie header past a proxy's limit.
-COOKIE_NAME = 'mcp_auth_browser'
-COOKIE_PATH = '/api/v1'
+
+
+def _secure():
+    # From the issuer, not the request: behind a TLS-terminating proxy CherryPy sees http.
+    return get_issuer().startswith('https')
+
+
+def _cookie_name():
+    """One cookie per browser, not per request, so a page that opens /authorize again and again
+    cannot grow the browser's cookie header past a proxy's limit (D14).
+
+    ``__Host-`` on https: only this host, over https, can set it, so a sibling subdomain or an
+    injected plain-http response cannot plant a browser ID it also knows (R13). Browsers refuse
+    the prefix without ``Secure``, so plain-http development on loopback keeps the bare name.
+    """
+    return '__Host-mcp_auth_browser' if _secure() else 'mcp_auth_browser'
 
 
 def _browser_id():
-    cookie = cherrypy.request.cookie.get(COOKIE_NAME)
+    cookie = cherrypy.request.cookie.get(_cookie_name())
     return cookie.value if cookie is not None else None
 
 
@@ -57,16 +68,17 @@ def create_request(query, grant):
             'expires': now + REQUEST_LIFETIME,
         }
     )
+    name = _cookie_name()
     cookie = cherrypy.response.cookie
-    cookie[COOKIE_NAME] = browserId
-    cookie[COOKIE_NAME]['path'] = COOKIE_PATH
-    cookie[COOKIE_NAME]['max-age'] = int(REQUEST_LIFETIME.total_seconds())
-    cookie[COOKIE_NAME]['httponly'] = True
+    cookie[name] = browserId
+    # /, which __Host- requires, also reaches the OAuth callback under /api/v1.
+    cookie[name]['path'] = '/'
+    cookie[name]['max-age'] = int(REQUEST_LIFETIME.total_seconds())
+    cookie[name]['httponly'] = True
     # Lax: the cookie still rides the provider's top-level redirect back to the callback.
-    cookie[COOKIE_NAME]['samesite'] = 'Lax'
-    # From the issuer, not the request: behind a TLS-terminating proxy CherryPy sees http.
-    if get_issuer().startswith('https'):
-        cookie[COOKIE_NAME]['secure'] = True
+    cookie[name]['samesite'] = 'Lax'
+    if _secure():
+        cookie[name]['secure'] = True
     return doc
 
 

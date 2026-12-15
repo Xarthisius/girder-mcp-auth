@@ -135,16 +135,28 @@ def test_one_cookie_per_browser(server, user, provider):
     for _ in range(5):
         browser.authorize()
         requests.append(latest_request_id())
-    assert [name for name in browser.cookies if name.startswith('mcp_auth')] == ['mcp_auth_browser']
+    assert [name for name in browser.cookies if 'mcp_auth' in name] == ['__Host-mcp_auth_browser']
     browser.cookies['girderToken'] = Token().createToken(user)['_id']
     for requestId in requests:
         assert '/consent/' in browser.get(f'/mcp_auth/continue/{requestId}').headers['Location']
 
 
-def test_browser_cookie_is_secure_on_an_https_issuer(server, provider):
-    """The test server speaks plain http, like Girder behind a TLS-terminating proxy."""
-    morsel = Browser(server).authorize().cookie['mcp_auth_browser']
+def test_browser_cookie_is_host_only_on_an_https_issuer(server, provider):
+    """The test server speaks plain http, like Girder behind a TLS-terminating proxy. The
+    __Host- prefix needs Secure and Path=/ (R13)."""
+    morsel = Browser(server).authorize().cookie['__Host-mcp_auth_browser']
     assert morsel['secure'] and morsel['httponly'] and morsel['samesite'] == 'Lax'
+    assert morsel['path'] == '/' and not morsel['domain']
+
+
+def test_plain_http_loopback_issuer_keeps_the_bare_cookie(server, user, provider):
+    """Browsers refuse __Host- without Secure; local development on http still signs in."""
+    Setting().set(PluginSettings.ISSUER, 'http://localhost:8080')
+    browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
+    resp = browser.authorize()
+    morsel = resp.cookie['mcp_auth_browser']
+    assert not morsel['secure'] and morsel['path'] == '/'
+    assert browser.follow(resp).status_int == 200  # the consent page: same browser
 
 
 def test_client_name_never_stands_alone(server, user, cimd):
