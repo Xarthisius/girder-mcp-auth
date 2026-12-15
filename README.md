@@ -14,6 +14,9 @@ users, with the access each user approves. Two halves, one package:
 An MCP access token is a Girder token with narrow scopes (never `core.user_auth`), bound to one MCP
 server. Requires Girder 5.0.25 or later.
 
+[`docs/how-it-works.html`](docs/how-it-works.html) animates the whole flow, from the first tool call
+to a disconnect, and ranks the design decisions that carry the security. Open it in a browser.
+
 ## Install
 
 Releases are on [GitHub](https://github.com/Xarthisius/girder-mcp-auth/releases). Install the

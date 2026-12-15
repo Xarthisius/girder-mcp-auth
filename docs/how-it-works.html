@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Girder MCP Auth</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; }
+/* Layout: a lab schematic. Diagram and wire log side by side, steps above, ranked decisions below. */
+:root {
+  --paper: #f2f5f4;
+  --panel: #ffffff;
+  --ink: #15212b;
+  --muted: #5a6873;
+  --line: #c8d2d4;
+  --pkg: #0d7a63;        /* this package */
+  --pkg-wash: #e1f1ec;
+  --seal: #9a5a06;       /* security decision */
+  --seal-wash: #fbf0dc;
+  --deny: #b42318;
+  --display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #0e1417; --panel: #151d21; --ink: #e5ecee; --muted: #94a3ac; --line: #2b383e;
+    --pkg: #3fc6a5; --pkg-wash: #12302a; --seal: #eaa53f; --seal-wash: #33260f; --deny: #f26b5e;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #0e1417; --panel: #151d21; --ink: #e5ecee; --muted: #94a3ac; --line: #2b383e;
+  --pkg: #3fc6a5; --pkg-wash: #12302a; --seal: #eaa53f; --seal-wash: #33260f; --deny: #f26b5e;
+  color-scheme: dark;
+}
+
+body { background: var(--paper); color: var(--ink); font: 400 16px/1.55 var(--body); }
+.wrap {
+  max-width: 1180px; margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+header.hero { padding-block: 56px 28px; display: grid; gap: 14px; }
+.eyebrow { font: 500 12px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--pkg); }
+h1 { font: 700 clamp(30px, 5vw, 54px)/1.04 var(--display); letter-spacing: -.02em; margin: 0; max-width: 18ch; text-wrap: balance; }
+.lede { margin: 0; max-width: 62ch; color: var(--muted); font-size: 18px; }
+.lede code, p code, li code { font: 500 .88em var(--mono); color: var(--ink); }
+
+/* Flow */
+section.flow { padding-block: 12px 40px; display: grid; gap: 16px; }
+.steps { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.steps button.chip {
+  font: 500 13px/1 var(--mono); width: 34px; height: 34px; border-radius: 50%;
+  border: 1px solid var(--line); background: var(--panel); color: var(--muted); cursor: pointer;
+}
+.steps button.chip[aria-current="step"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.steps .ctl {
+  font: 500 14px/1 var(--body); height: 34px; padding: 0 14px; border-radius: 17px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer;
+}
+.steps .spacer { flex: 1 1 12px; }
+button:focus-visible { outline: 2px solid var(--pkg); outline-offset: 2px; }
+
+.caption { display: grid; gap: 6px; min-height: 92px; }
+.caption h2 { font: 700 clamp(21px, 2.6vw, 28px)/1.15 var(--display); margin: 0; text-wrap: balance; }
+.caption p { margin: 0; color: var(--muted); max-width: 70ch; }
+.caption .pins { display: flex; flex-wrap: wrap; gap: 6px; }
+a.pin {
+  font: 500 12px/1 var(--mono); text-decoration: none; padding: 5px 8px; border-radius: 4px;
+  background: var(--seal-wash); color: var(--seal); border: 1px solid color-mix(in srgb, var(--seal) 35%, transparent);
+}
+a.pin:hover { background: var(--seal); color: var(--paper); }
+
+.stage { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; align-items: stretch; }
+@media (max-width: 860px) { .stage { grid-template-columns: minmax(0, 1fr); } }
+.diagram { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px; min-width: 0; }
+.diagram svg { display: block; width: 100%; height: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 6px 8px 2px; font: 400 12.5px/1.3 var(--body); color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 14px; height: 10px; border-radius: 2px; display: inline-block; }
+
+.log { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.log h3 { font: 500 12px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0; }
+.log ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+.log li { display: grid; gap: 2px; animation: logIn .25s ease-out; }
+.log .who { font: 500 11.5px/1.2 var(--body); color: var(--muted); }
+.log code { font: 400 12.5px/1.45 var(--mono); overflow-wrap: anywhere; color: var(--ink); border-left: 2px solid var(--line); padding-left: 8px; }
+.log li.res code { border-color: var(--pkg); }
+.log li.token code { border-color: var(--seal); color: var(--seal); }
+.log li.deny code { border-color: var(--deny); color: var(--deny); }
+.log li.note code { border-color: var(--muted); font-style: italic; }
+@keyframes logIn { from { transform: translateY(4px); opacity: .3; } to { transform: none; opacity: 1; } }
+
+/* SVG pieces */
+.node rect.box { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+.node.pkg rect.box { stroke: var(--pkg); stroke-width: 2.2; }
+.node rect.band { fill: var(--pkg-wash); }
+.node text { fill: var(--ink); font-family: var(--body); }
+.node text.title { font-family: var(--display); font-weight: 700; }
+.node text.sub { fill: var(--muted); }
+.node text.bandtxt { fill: var(--pkg); font-family: var(--mono); font-weight: 500; }
+.node.active rect.box { stroke: var(--ink); }
+.node.pkg.active rect.box { stroke: var(--pkg); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--pkg) 45%, transparent)); }
+.link { stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 3 5; fill: none; }
+.lane { fill: none; stroke-width: 2.4; stroke-linecap: round; }
+.lane.req { stroke: var(--ink); } .lane.res { stroke: var(--pkg); }
+.lane.token { stroke: var(--seal); } .lane.deny { stroke: var(--deny); }
+.dot.req { fill: var(--ink); } .dot.res { fill: var(--pkg); } .dot.token { fill: var(--seal); } .dot.deny { fill: var(--deny); }
+.ring { fill: none; stroke: var(--muted); stroke-width: 2; }
+g.badge { cursor: pointer; transform-box: fill-box; transform-origin: center; }
+g.badge rect { fill: var(--seal); }
+g.badge text { fill: var(--paper); font-family: var(--mono); font-weight: 500; }
+g.badge:focus-visible rect { stroke: var(--ink); stroke-width: 2; }
+
+/* Decisions */
+section.decisions { padding-block: 28px 40px; border-top: 1px solid var(--line); display: grid; gap: 18px; }
+section.decisions > h2, section.tradeoffs > h2 { font: 700 clamp(24px, 3.2vw, 34px)/1.1 var(--display); margin: 0; letter-spacing: -.01em; }
+.intro { margin: 0; color: var(--muted); max-width: 66ch; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 12px; counter-reset: rank; }
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 16px 14px;
+  display: grid; gap: 8px; align-content: start; scroll-margin-top: 24px; transition: border-color .3s, box-shadow .3s;
+}
+.card.flash { border-color: var(--seal); box-shadow: 0 0 0 3px var(--seal-wash); }
+.card .top { display: flex; align-items: baseline; gap: 10px; }
+.card .rank { font: 500 12px/1 var(--mono); color: var(--muted); }
+.card .rank::before { counter-increment: rank; content: counter(rank, decimal-leading-zero); }
+.card .ids { margin-left: auto; font: 500 12px/1 var(--mono); color: var(--seal); }
+.card h3 { font: 700 19px/1.2 var(--display); margin: 0; text-wrap: balance; }
+.card p { margin: 0; font-size: 14.5px; }
+.card .stops { color: var(--muted); }
+.card .stops b { color: var(--deny); font-weight: 600; }
+
+section.tradeoffs { padding-block: 8px 56px; display: grid; gap: 14px; }
+.trades { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 12px; }
+.trade { border-left: 3px solid var(--seal); padding: 2px 0 2px 14px; display: grid; gap: 4px; scroll-margin-top: 24px; }
+.trade h3 { font: 600 16px/1.3 var(--body); margin: 0; }
+.trade p { margin: 0; font-size: 14.5px; color: var(--muted); }
+footer { padding-block: 0 40px; color: var(--muted); font-size: 13.5px; }
+footer code { font: 500 .9em var(--mono); }
+
+@media (prefers-reduced-motion: reduce) {
+  .log li { animation: none; }
+  .card { transition: none; }
+}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header class="hero">
+    <div class="eyebrow">girder-mcp-auth · v0.1.0</div>
+    <h1>AI agents act for your Girder users, with only what each one approves.</h1>
+    <p class="lede">A Girder plugin makes Girder the OAuth authorization server for MCP, and a small library lets any MCP server check every call and reach Girder as the signed-in user. Claude, Claude Code and the MCP Inspector connect with no setup on the user's side.</p>
+  </header>
+
+  <section class="flow" aria-label="The authorization flow, step by step">
+    <div class="steps" id="steps">
+      <button class="ctl" id="prev" type="button" aria-label="Previous step">←</button>
+      <button class="ctl" id="play" type="button">Pause</button>
+      <button class="ctl" id="next" type="button" aria-label="Next step">→</button>
+      <span class="spacer"></span>
+    </div>
+    <div class="caption" aria-live="polite">
+      <h2 id="cap-title"></h2>
+      <p id="cap-text"></p>
+      <div class="pins" id="cap-pins"></div>
+    </div>
+    <div class="stage">
+      <div class="diagram">
+        <svg id="svg" role="img" aria-labelledby="cap-title"></svg>
+        <div class="legend">
+          <span><i class="sw" style="border:2px solid var(--pkg)"></i>this package</span>
+          <span><i class="sw" style="background:var(--ink)"></i>request</span>
+          <span><i class="sw" style="background:var(--pkg)"></i>answer</span>
+          <span><i class="sw" style="background:var(--seal)"></i>token</span>
+          <span><i class="sw" style="background:var(--deny)"></i>refused</span>
+          <span><i class="sw" style="background:var(--seal);border-radius:3px"></i>security decision, tap to read</span>
+        </div>
+      </div>
+      <div class="log">
+        <h3>On the wire</h3>
+        <ol id="log"></ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="decisions" id="decisions">
+    <h2>The decisions that carry the security</h2>
+    <p class="intro">Ranked by how much would break without them. Each names what it stops; the D numbers are the decision records in the project's <code>PLAN.md</code>.</p>
+    <div class="cards">
+      <article class="card" id="d3">
+        <div class="top"><span class="rank"></span><span class="ids">D3 · D4</span></div>
+        <h3>An MCP token never carries a full session</h3>
+        <p>Scopes come only from a registry: <code>core.user_info.read</code>, <code>core.data.read</code>, <code>core.data.write</code>, and what an adopting plugin registers. <code>core.user_auth</code> and admin scopes are refused at registration, so they cannot reach a token.</p>
+        <p class="stops"><b>Stops:</b> a leaked agent token doing everything the user can, such as changing their password or minting more tokens.</p>
+      </article>
+      <article class="card" id="d14">
+        <div class="top"><span class="rank"></span><span class="ids">D14</span></div>
+        <h3>Consent belongs to the browser that started sign-in</h3>
+        <p><code>/authorize</code> sets an HttpOnly, Secure <code>__Host-</code> cookie holding a random browser ID; the pending request stores its hash. Signing in and approving only work from that browser.</p>
+        <p class="stops"><b>Stops:</b> an attacker starting sign-in with their own client, sending the link to someone already signed in at Globus, then approving it themselves to receive a code for that person's account.</p>
+      </article>
+      <article class="card" id="d6">
+        <div class="top"><span class="rank"></span><span class="ids">D6</span></div>
+        <h3>PKCE S256 and exact redirect URIs, always</h3>
+        <p>Public clients only. Every sign-in needs an S256 code challenge, and the code only goes to a redirect URI the client declared, matched exactly (only a loopback port may vary, per RFC 8252).</p>
+        <p class="stops"><b>Stops:</b> a stolen or intercepted authorization code being exchanged by anyone but the client that asked for it.</p>
+      </article>
+      <article class="card" id="d7">
+        <div class="top"><span class="rank"></span><span class="ids">D7 · D19</span></div>
+        <h3>The user sees the client, its return address and every scope</h3>
+        <p>New scopes always mean a new consent page, naming the client's host and the full redirect URI. A remembered grant skips the page only after a fresh provider sign-in, and never for a localhost client.</p>
+        <p class="stops"><b>Stops:</b> a local program claiming to be Claude Code and being connected silently, and consent being reused for more than was approved.</p>
+      </article>
+      <article class="card" id="d18">
+        <div class="top"><span class="rank"></span><span class="ids">D18 · D10</span></div>
+        <h3>Each token is bound to one MCP server</h3>
+        <p>The client must name the MCP server it wants (<code>resource</code>); unknown servers get <code>invalid_target</code>. The MCP server refuses tokens issued for any other server. Against Girder itself the token's scopes are the limit, because an MCP token is a Girder token.</p>
+        <p class="stops"><b>Stops:</b> a token issued for one MCP server being replayed at another on the same Girder.</p>
+      </article>
+      <article class="card" id="d8">
+        <div class="top"><span class="rank"></span><span class="ids">D8</span></div>
+        <h3>Signing in never mints a Girder session</h3>
+        <p>Identity comes from the user's existing Girder web session or a provider login whose callback the plugin catches. No Girder token is created, no cookie overwritten, nothing put in a URL.</p>
+        <p class="stops"><b>Stops:</b> a full-power session token leaking through the agent sign-in flow, and the user's own web session being replaced.</p>
+      </article>
+      <article class="card" id="d20">
+        <div class="top"><span class="rank"></span><span class="ids">D20</span></div>
+        <h3>Administrators are refused by default</h3>
+        <p>Girder's access checks let an admin through every folder, so even a narrow admin token reaches the whole site. Admins get a page offering another account; refresh and introspection refuse them too.</p>
+        <p class="stops"><b>Stops:</b> one leaked agent token exposing every user's data.</p>
+      </article>
+      <article class="card" id="d5">
+        <div class="top"><span class="rank"></span><span class="ids">D5</span></div>
+        <h3>Short access tokens, one-time refresh tokens</h3>
+        <p>Access tokens live an hour. Refresh tokens are stored hashed and used once; presenting a spent one revokes the whole grant. A user disabled in Girder cannot refresh.</p>
+        <p class="stops"><b>Stops:</b> a copied refresh token being used quietly alongside the real client for months.</p>
+      </article>
+      <article class="card" id="d13">
+        <div class="top"><span class="rank"></span><span class="ids">D13 · D25</span></div>
+        <h3>Client identity from a URL, fetched carefully, optionally allowlisted</h3>
+        <p>A client is named by the https URL of its metadata. The fetch refuses private and loopback addresses after resolution, redirects and oversized answers. Sites that need control list allowed client hosts; removing one disconnects its clients at once.</p>
+        <p class="stops"><b>Stops:</b> sign-in being used to probe the internal network, and unknown agents connecting to a closed deployment.</p>
+      </article>
+      <article class="card" id="d17">
+        <div class="top"><span class="rank"></span><span class="ids">D17</span></div>
+        <h3>Every authorization response names its issuer</h3>
+        <p>Success and error redirects carry <code>iss</code>, and the metadata says so, so clients check which server answered.</p>
+        <p class="stops"><b>Stops:</b> mix-up attacks, where a client talking to several authorization servers is tricked into sending a code to the wrong one.</p>
+      </article>
+      <article class="card" id="d26">
+        <div class="top"><span class="rank"></span><span class="ids">D26 · D27</span></div>
+        <h3>Ask for more only when a tool needs it</h3>
+        <p>Sign-in asks only for the scopes every tool needs. A tool that needs more answers <code>403 insufficient_scope</code>, and the client takes the user back to consent for just that.</p>
+        <p class="stops"><b>Stops:</b> users granting write access at sign-in for a tool they may never use.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="tradeoffs" id="tradeoffs">
+    <h2>Trade-offs we accept, and say out loud</h2>
+    <div class="trades">
+      <div class="trade" id="d15">
+        <h3>A disconnect takes up to a minute to reach MCP servers (D15)</h3>
+        <p>MCP servers reuse each token check for 60 s, so not every tool call is a Girder round trip. For that long a disconnected client's calls still reach Girder, which refuses the deleted token or answers it as anonymous.</p>
+      </div>
+      <div class="trade">
+        <h3>Turning the plugin off revokes nothing (R9)</h3>
+        <p>Live access tokens keep working against Girder's API until they expire, at most the access-token lifetime. Disconnecting clients, or an allowlist, cuts them off at once.</p>
+      </div>
+      <div class="trade">
+        <h3>Unscoped public endpoints answer agents as anonymous</h3>
+        <p>An endpoint marked public without a scope sees an MCP token as no user at all. Nothing leaks, but a tool gets the public view; adopters name a scope to fix it.</p>
+      </div>
+      <div class="trade">
+        <h3>The cookie binding needs HTTPS with HSTS</h3>
+        <p>Anyone who can set cookies for the host, through plain-HTTP injection or a compromised sibling subdomain, could defeat the browser binding.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Verified with Claude Code, the MCP Inspector and claude.ai, December 2026. <code>github.com/Xarthisius/girder-mcp-auth</code>
+  </footer>
+</div>
+
+<script>
+(() => {
+  const NS = 'http://www.w3.org/2000/svg';
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const NAMES = { client: 'MCP client', mcp: 'MCP server', girder: 'Girder', browser: 'Browser', provider: 'Globus', cimd: 'claude.ai' };
+  // D numbers without a card of their own point at the card that covers them.
+  const CARD = { D10: 'd18', D19: 'd7', D25: 'd13', D27: 'd26', D4: 'd3' };
+
+  const LAYOUTS = {
+    wide: {
+      w: 1000, h: 600, t: 21, s: 14.5, b: 13,
+      nodes: {
+        cimd:     { x: 30,  y: 40,  w: 220, h: 70, title: 'Client ID document', sub: 'claude.ai/oauth/…-metadata' },
+        browser:  { x: 360, y: 40,  w: 240, h: 76, title: 'You, in a browser', sub: 'sign in · consent · disconnect' },
+        provider: { x: 760, y: 40,  w: 210, h: 70, title: 'Sign-in provider', sub: 'Globus · ORCID' },
+        client:   { x: 30,  y: 262, w: 252, h: 100, title: 'MCP client', sub: 'Claude · Claude Code · Inspector' },
+        girder:   { x: 640, y: 232, w: 330, h: 176, title: 'Girder', sub: 'API · users · your data', band: 'mcp_auth plugin', bandSub: 'authorization server', pkg: true },
+        mcp:      { x: 340, y: 476, w: 270, h: 100, title: 'MCP server', sub: 'your tools', band: 'girder_mcp_auth.resource', pkg: true },
+      },
+    },
+    narrow: {
+      w: 600, h: 1000, t: 25, s: 18, b: 16,
+      nodes: {
+        browser:  { x: 150, y: 20,  w: 300, h: 86, title: 'You, in a browser', sub: 'sign in · consent' },
+        cimd:     { x: 14,  y: 178, w: 262, h: 84, title: 'Client ID document', sub: 'claude.ai/oauth/…' },
+        provider: { x: 324, y: 178, w: 262, h: 84, title: 'Sign-in provider', sub: 'Globus · ORCID' },
+        client:   { x: 14,  y: 380, w: 262, h: 116, title: 'MCP client', sub: 'Claude · Claude Code' },
+        girder:   { x: 324, y: 350, w: 262, h: 200, title: 'Girder', sub: 'API · your data', band: 'mcp_auth plugin', bandSub: 'authorization server', pkg: true },
+        mcp:      { x: 150, y: 690, w: 300, h: 120, title: 'MCP server', sub: 'your tools', band: 'girder_mcp_auth.resource', pkg: true },
+      },
+    },
+  };
+
+  // kind: req (request), res (answer), token, deny (refused), note (inside one party)
+  const STEPS = [
+    { title: 'A tool call without a token is told where to sign in',
+      text: 'The MCP server refuses the call and names the scopes its tools need. Nothing has been granted yet.',
+      hops: [
+        ['client', 'mcp', 'req', 'POST /mcp   tools/call whoami'],
+        ['mcp', 'client', 'deny', '401  WWW-Authenticate: Bearer resource_metadata="…/oauth-protected-resource/mcp", scope="core.user_info.read"', ['D26']],
+      ] },
+    { title: 'The client finds the authorization server',
+      text: 'The MCP server points at Girder; Girder publishes what it requires of clients.',
+      hops: [
+        ['client', 'mcp', 'req', 'GET /.well-known/oauth-protected-resource/mcp'],
+        ['mcp', 'client', 'res', 'authorization_servers: ["https://girder.example.org"]'],
+        ['client', 'girder', 'req', 'GET /.well-known/oauth-authorization-server'],
+        ['girder', 'client', 'res', 'code_challenge_methods: [S256] · client ID documents · iss in every response', ['D17']],
+      ] },
+    { title: 'Sign-in starts in your browser',
+      text: 'Girder fetches the client\'s published identity and ties this sign-in to your browser with a cookie only it holds.',
+      hops: [
+        ['client', 'browser', 'req', 'open /authorize?client_id=https://claude.ai/oauth/mcp-oauth-client-metadata&code_challenge=…&resource=https://mcp.example.org/mcp'],
+        ['browser', 'girder', 'req', 'GET /api/v1/mcp_auth/authorize', ['D6', 'D18']],
+        ['girder', 'cimd', 'req', 'GET https://claude.ai/oauth/mcp-oauth-client-metadata   (no private addresses, no redirects)', ['D13']],
+        ['cimd', 'girder', 'res', 'client_name: "Claude" · redirect_uris: ["https://claude.ai/api/mcp/auth_callback"]'],
+        ['girder', 'browser', 'res', 'Set-Cookie: __Host-mcp_auth_browser=…; HttpOnly; Secure; SameSite=Lax', ['D14']],
+      ] },
+    { title: 'You prove who you are',
+      text: 'Through your open Girder session or a provider such as Globus. The plugin records who you are on the pending request and mints no Girder session.',
+      hops: [
+        ['browser', 'provider', 'req', 'Sign in with Globus'],
+        ['provider', 'browser', 'res', '302 → /api/v1/oauth/globus/callback?code=…'],
+        ['browser', 'girder', 'req', 'GET /oauth/globus/callback → /mcp_auth/continue/<request>', ['D8']],
+        ['girder', null, 'note', 'Identity recorded on the request. No token minted. An administrator is offered another account.', ['D20']],
+      ] },
+    { title: 'You approve exactly what it asks for',
+      text: 'The consent page names the client, where the code will go, and each scope in plain words. Approving needs this browser\'s cookie.',
+      hops: [
+        ['girder', 'browser', 'res', 'Claude (claude.ai) wants to: Read your profile · returns to https://claude.ai/api/mcp/auth_callback', ['D7']],
+        ['browser', 'girder', 'req', 'POST /consent/<request>  decision=approve  (browser cookie + CSRF token)', ['D14']],
+        ['girder', 'browser', 'res', '302 → https://claude.ai/api/mcp/auth_callback?code=…&state=…&iss=https://girder.example.org', ['D17']],
+        ['browser', 'client', 'res', 'code · state · iss'],
+      ] },
+    { title: 'The code becomes tokens',
+      text: 'Only the client holding the PKCE verifier can redeem the code. The access token is a Girder token with narrow scopes, bound to one MCP server.',
+      hops: [
+        ['client', 'girder', 'req', 'POST /mcp_auth/token  code + code_verifier + resource', ['D6']],
+        ['girder', 'client', 'token', 'access_token  scope=core.user_info.read  aud=https://mcp.example.org/mcp  expires_in=3600', ['D3', 'D18']],
+        ['girder', 'client', 'token', 'refresh_token  one-time, stored hashed, 30 days sliding', ['D5']],
+      ] },
+    { title: 'The agent acts as you, with only what you approved',
+      text: 'The MCP server checks the token with Girder, then calls Girder\'s API as you. Girder enforces the token\'s scopes like any other.',
+      hops: [
+        ['client', 'mcp', 'req', 'POST /mcp  Authorization: Bearer …   tools/call whoami'],
+        ['mcp', 'girder', 'req', 'GET /api/v1/mcp_auth/introspect   (Girder-Token: that same token)', ['D15']],
+        ['girder', 'mcp', 'res', 'active · scope=core.user_info.read · aud=this server · sub=<your user id>'],
+        ['mcp', 'girder', 'req', 'GET /api/v1/user/me   Girder-Token: …'],
+        ['girder', 'mcp', 'res', '{ "login": "ada", … }'],
+        ['mcp', 'client', 'res', 'whoami → ada'],
+      ] },
+    { title: 'It asks for more only when a tool needs it',
+      text: 'A tool that needs another scope refuses the call, naming what it needs, and you consent again for just that.',
+      hops: [
+        ['client', 'mcp', 'req', 'tools/call list_my_folders'],
+        ['mcp', 'client', 'deny', '403  error="insufficient_scope", scope="core.user_info.read core.data.read"', ['D26']],
+        ['client', 'browser', 'req', 'open /authorize?scope=core.user_info.read+core.data.read…'],
+        ['browser', 'girder', 'req', 'Consent: + Read your data  →  approve', ['D7']],
+        ['girder', 'client', 'token', 'new access_token  scope=core.user_info.read core.data.read'],
+        ['client', 'mcp', 'req', 'tools/call list_my_folders  →  your folders'],
+      ] },
+    { title: 'Disconnect it, and it stops',
+      text: 'Removing the app in Girder deletes its grant and every token. The client is refused within a minute and must ask you again.',
+      hops: [
+        ['browser', 'girder', 'req', 'Connected apps → Disconnect "Claude"'],
+        ['girder', null, 'note', 'Grant deleted, with every access and refresh token it issued.'],
+        ['client', 'mcp', 'req', 'tools/call whoami'],
+        ['mcp', 'girder', 'req', 'GET /mcp_auth/introspect   (once the 60 s cache runs out)', ['D15']],
+        ['girder', 'mcp', 'deny', '{ "active": false }'],
+        ['mcp', 'client', 'deny', '401  invalid_token'],
+        ['client', 'girder', 'req', 'POST /mcp_auth/token  grant_type=refresh_token'],
+        ['girder', 'client', 'deny', '400  invalid_grant  →  ask the user to connect again', ['D5']],
+      ] },
+  ];
+
+  const svg = document.getElementById('svg');
+  const logEl = document.getElementById('log');
+  const stepsEl = document.getElementById('steps');
+  const playBtn = document.getElementById('play');
+  let layout, L, layers = {}, chips = [];
+  let state = { step: 0, playing: !reduced, run: 0, done: false };
+
+  function el(name, attrs, parent) {
+    const e = document.createElementNS(NS, name);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  const center = n => ({ x: n.x + n.w / 2, y: n.y + n.h / 2 });
+  function edgePoint(n, toward, pad = 6) {
+    const c = center(n), dx = toward.x - c.x, dy = toward.y - c.y;
+    const t = Math.min((n.w / 2 + pad) / Math.abs(dx || 1e-6), (n.h / 2 + pad) / Math.abs(dy || 1e-6));
+    return { x: c.x + dx * t, y: c.y + dy * t };
+  }
+  function lanePoints(a, b) {
+    const A = L.nodes[a], B = L.nodes[b], ca = center(A), cb = center(B);
+    const p = edgePoint(A, cb), q = edgePoint(B, ca);
+    const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+    const sign = a < b ? 1 : -1, off = 7 * sign;
+    const nx = -(q.y - p.y) / len * off, ny = (q.x - p.x) / len * off;
+    return { x1: p.x + nx, y1: p.y + ny, x2: q.x + nx, y2: q.y + ny };
+  }
+
+  function draw() {
+    layout = svg.parentElement.clientWidth < 560 ? 'narrow' : 'wide';
+    L = LAYOUTS[layout];
+    svg.setAttribute('viewBox', `0 0 ${L.w} ${L.h}`);
+    svg.textContent = '';
+    layers.links = el('g', {}, svg);
+    layers.lanes = el('g', {}, svg);
+    layers.nodes = el('g', {}, svg);
+    layers.fx = el('g', {}, svg);
+    layers.badges = el('g', {}, svg);
+
+    const pairs = new Set();
+    STEPS.forEach(s => s.hops.forEach(h => h[1] && pairs.add([h[0], h[1]].sort().join('|'))));
+    pairs.forEach(k => {
+      const [a, b] = k.split('|');
+      const A = L.nodes[a], B = L.nodes[b];
+      const p = edgePoint(A, center(B)), q = edgePoint(B, center(A));
+      el('line', { class: 'link', x1: p.x, y1: p.y, x2: q.x, y2: q.y }, layers.links);
+    });
+
+    for (const id in L.nodes) {
+      const n = L.nodes[id];
+      const g = el('g', { class: 'node' + (n.pkg ? ' pkg' : ''), id: 'n-' + id }, layers.nodes);
+      el('rect', { class: 'box', x: n.x, y: n.y, width: n.w, height: n.h, rx: 9 }, g);
+      let ty = n.y + L.t + 12;
+      if (n.band && id === 'girder') {
+        const bh = L.t * 2.6;
+        el('rect', { class: 'band', x: n.x + 1.5, y: n.y + n.h - bh - 1.5, width: n.w - 3, height: bh, rx: 7 }, g);
+        el('text', { class: 'bandtxt', x: n.x + 16, y: n.y + n.h - bh + L.b + 10, 'font-size': L.b }, g).textContent = n.band;
+        el('text', { class: 'sub', x: n.x + 16, y: n.y + n.h - bh + L.b * 2 + 16, 'font-size': L.s }, g).textContent = n.bandSub;
+      }
+      el('text', { class: 'title', x: n.x + 16, y: ty, 'font-size': L.t }, g).textContent = n.title;
+      el('text', { class: 'sub', x: n.x + 16, y: ty + L.s + 8, 'font-size': L.s }, g).textContent = n.sub;
+      if (n.band && id === 'mcp') {
+        el('text', { class: 'bandtxt', x: n.x + 16, y: ty + L.s * 2 + 20, 'font-size': L.b }, g).textContent = n.band;
+      }
+    }
+  }
+
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const alive = run => run === state.run;
+
+  function setActive(ids) {
+    document.querySelectorAll('.node').forEach(g => g.classList.toggle('active', ids.includes(g.id.slice(2))));
+  }
+
+  function addLog(hop) {
+    const [from, to, kind, text] = hop;
+    const li = document.createElement('li');
+    li.className = kind;
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.textContent = to ? `${NAMES[from]} → ${NAMES[to]}` : `inside ${NAMES[from]}`;
+    const code = document.createElement('code');
+    code.textContent = text;
+    li.append(who, code);
+    logEl.appendChild(li);
+  }
+
+  const badgeCount = {};
+  function addBadges(nodeId, ids) {
+    if (!ids) return;
+    const n = L.nodes[nodeId];
+    ids.forEach(id => {
+      const i = badgeCount[nodeId] = (badgeCount[nodeId] || 0) + 1;
+      const bw = layout === 'wide' ? 44 : 56, bh = layout === 'wide' ? 22 : 28;
+      const x = n.x + n.w - (bw + 6) * i, y = n.y - bh / 2;
+      const g = el('g', { class: 'badge', tabindex: 0, role: 'link', 'aria-label': `Read decision ${id}` }, layers.badges);
+      el('rect', { x, y, width: bw, height: bh, rx: 5 }, g);
+      el('text', { x: x + bw / 2, y: y + bh / 2 + (layout === 'wide' ? 4.5 : 5.5), 'text-anchor': 'middle', 'font-size': layout === 'wide' ? 12.5 : 16 }, g).textContent = id;
+      const go = () => openCard(id);
+      g.addEventListener('click', go);
+      g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      if (!reduced) g.animate([{ transform: 'scale(.6)', opacity: 0 }, { transform: 'scale(1)', opacity: 1 }],
+        { duration: 260, easing: 'cubic-bezier(.2,.9,.3,1.3)' });
+    });
+  }
+
+  function lane(hop) {
+    const [from, to, kind] = hop;
+    const p = lanePoints(from, to);
+    return el('line', { class: 'lane ' + kind, x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, opacity: .85 }, layers.lanes);
+  }
+
+  async function playHop(hop, run, instant) {
+    const [from, to, kind, , pins] = hop;
+    setActive(to ? [from, to] : [from]);
+    addLog(hop);
+    if (!to) {
+      if (!instant) {
+        const n = L.nodes[from];
+        const ring = el('rect', { class: 'ring', x: n.x, y: n.y, width: n.w, height: n.h, rx: 9 }, layers.fx);
+        ring.animate([{ opacity: .9, strokeWidth: 2 }, { opacity: 0, strokeWidth: 10 }], { duration: 900, easing: 'ease-out' });
+        await wait(900);
+        ring.remove();
+      }
+      addBadges(from, pins);
+      return;
+    }
+    const line = lane(hop);
+    if (!instant) {
+      const len = Math.hypot(line.x2.baseVal.value - line.x1.baseVal.value, line.y2.baseVal.value - line.y1.baseVal.value);
+      line.style.strokeDasharray = len;
+      const dur = Math.max(650, Math.min(1100, len * 2.1));
+      line.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], { duration: dur, easing: 'cubic-bezier(.45,0,.25,1)' });
+      const p = lanePoints(from, to);
+      const dot = el('circle', { class: 'dot ' + kind, r: layout === 'wide' ? 6 : 8, cx: p.x1, cy: p.y1 }, layers.fx);
+      dot.animate([{ transform: 'translate(0,0)' }, { transform: `translate(${p.x2 - p.x1}px, ${p.y2 - p.y1}px)` }],
+        { duration: dur, easing: 'cubic-bezier(.45,0,.25,1)', fill: 'forwards' });
+      await wait(dur);
+      dot.remove();
+      if (!alive(run)) return;
+      await wait(260);
+    }
+    line.style.strokeDasharray = '';
+    addBadges(to, pins);
+  }
+
+  function renderCaption(i) {
+    const s = STEPS[i];
+    document.getElementById('cap-title').textContent = `${i + 1}. ${s.title}`;
+    document.getElementById('cap-text').textContent = s.text;
+    const pinsEl = document.getElementById('cap-pins');
+    pinsEl.textContent = '';
+    const ids = [...new Set(s.hops.flatMap(h => h[4] || []))];
+    ids.forEach(id => {
+      const a = document.createElement('a');
+      a.className = 'pin'; a.href = '#' + (CARD[id] || id.toLowerCase()); a.textContent = id;
+      a.addEventListener('click', e => { e.preventDefault(); openCard(id); });
+      pinsEl.appendChild(a);
+    });
+    chips.forEach((c, j) => j === i ? c.setAttribute('aria-current', 'step') : c.removeAttribute('aria-current'));
+  }
+
+  function clearStage() {
+    layers.lanes.textContent = ''; layers.fx.textContent = ''; layers.badges.textContent = '';
+    logEl.textContent = '';
+    for (const k in badgeCount) delete badgeCount[k];
+  }
+
+  async function goTo(i, instant = reduced) {
+    const run = ++state.run;
+    state.step = (i + STEPS.length) % STEPS.length;
+    state.done = false;
+    clearStage();
+    renderCaption(state.step);
+    for (const hop of STEPS[state.step].hops) {
+      await playHop(hop, run, instant);
+      if (!alive(run)) return;
+    }
+    setActive([]);
+    state.done = true;
+    await wait(2600);
+    if (alive(run) && state.playing) goTo(state.step + 1);
+  }
+
+  function openCard(id) {
+    const card = document.getElementById(CARD[id] || id.toLowerCase());
+    if (!card) return;
+    card.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    card.classList.add('flash');
+    setTimeout(() => card.classList.remove('flash'), 1800);
+  }
+
+  // Controls
+  STEPS.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip'; b.textContent = i + 1;
+    b.setAttribute('aria-label', `Step ${i + 1}: ${s.title}`);
+    b.addEventListener('click', () => goTo(i));
+    stepsEl.insertBefore(b, stepsEl.querySelector('.spacer'));
+    chips.push(b);
+  });
+  function setPlaying(p) {
+    state.playing = p;
+    playBtn.textContent = p ? 'Pause' : 'Play';
+    if (p && state.done) goTo(state.step + 1);
+  }
+  playBtn.addEventListener('click', () => setPlaying(!state.playing));
+  document.getElementById('prev').addEventListener('click', () => { setPlaying(false); goTo(state.step - 1); });
+  document.getElementById('next').addEventListener('click', () => { setPlaying(false); goTo(state.step + 1); });
+  playBtn.textContent = state.playing ? 'Pause' : 'Play';
+
+  // Redraw on a layout change, showing the current step complete.
+  let lastLayout;
+  new ResizeObserver(() => {
+    const want = svg.parentElement.clientWidth < 560 ? 'narrow' : 'wide';
+    if (want === lastLayout) return;
+    lastLayout = want;
+    draw();
+    goTo(state.step, true);
+  }).observe(svg.parentElement);
+
+  // First frame: step 1 drawn complete, then the animation takes over.
+  draw(); lastLayout = layout;
+  goTo(0, true);
+  if (!reduced) setTimeout(() => goTo(0), 1200);
+})();
+</script>
+</body>
+</html>
