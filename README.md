@@ -33,7 +33,8 @@ From a checkout, build the web client before installing the plugin:
 
 ## Set up Girder
 
-Enable the `mcp_auth` plugin, restart, and open its admin page. It lists what is still missing.
+Enable the `mcp_auth` plugin, restart, and open its admin page. Once **Enabled** is saved (step 5)
+it warns about the issuer, the OAuth redirect and the proxy count; nothing checks the other steps.
 
 1. **Issuer.** Girder's public origin as clients see it, such as `https://girder.example.org`.
    Leave it empty to use the origin of `core.server_root`.
@@ -42,8 +43,10 @@ Enable the `mcp_auth` plugin, restart, and open its admin page. It lists what is
    server missing here fails with `invalid_target`, which claude.ai shows only as "couldn't
    finish connecting": the reason is in Girder's access log.
 3. **OAuth redirects.** Add `<issuer>/api/v1/mcp_auth/continue/` to the OAuth plugin's allowed
-   redirects (`oauth.allowed_redirects`), or sign-in through Globus, ORCID and the like is
-   refused. Users with a Girder web session already open sign in with it.
+   redirects (`oauth.allowed_redirects`). If that list already has entries, sign-in through
+   Globus, ORCID and the like is refused without it; if it is empty, sign-in works, but the OAuth
+   plugin then accepts any redirect target, for every login on the site. Users with a Girder web
+   session already open sign in with it either way.
 4. **Proxies in front of Girder** (`mcp_auth.proxy_count`, default 1). The per-address limits on
    sign-ins and registrations read the client's address from `X-Forwarded-For`, counting this
    many proxies from the right. The admin page warns when the requests it sees disagree.
