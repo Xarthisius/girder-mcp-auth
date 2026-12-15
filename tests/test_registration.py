@@ -37,19 +37,13 @@ def test_register_and_sign_in(server, user):
 
     browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
     page = browser.follow(
-        browser.authorize(
-            client=clientId, redirect='http://localhost:6274/oauth/callback', resource=None
-        )
+        browser.authorize(client=clientId, redirect='http://localhost:6274/oauth/callback')
     )
     assert 'MCP Inspector</strong> <span class="tag"' in body(page)  # R4: nothing vouches for it
 
     browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
-    # One registered resource server: omitting resource is allowed (D18).
     redirect = browser.login_and_consent(
-        user['login'],
-        client=clientId,
-        redirect='http://localhost:6274/oauth/callback',
-        resource=None,
+        user['login'], client=clientId, redirect='http://localhost:6274/oauth/callback'
     )
     assert 'code' in query(redirect)
     tokens = exchange(
