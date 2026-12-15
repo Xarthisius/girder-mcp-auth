@@ -159,7 +159,8 @@ def provider_links(requestId):
     available = [p for name, p in providers.idMap.items() if name in enabled]
     if not available:
         return []
-    csrf = Token().createToken(days=0.25)
+    # The OAuth plugin's CSRF token: needed only while this request lives (R6).
+    csrf = Token().createToken(days=REQUEST_LIFETIME / datetime.timedelta(days=1))
     state = '%s.%s' % (csrf['_id'], continue_url(requestId))
     return [(p.getProviderName(external=True), p.getUrl(state)) for p in available]
 

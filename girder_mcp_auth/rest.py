@@ -12,8 +12,8 @@ from girder.exceptions import AccessException, RestException
 from girder.models.setting import Setting
 from girder.models.user import User
 
-from . import cimd, flow, pages
-from .models import McpClient, McpGrant
+from . import cimd, flow, pages, ratelimit
+from .models import McpClient, McpGrant, remove_unused_clients
 from .pages import PageError
 from .scopes import mcp_scopes
 from .server import (
@@ -21,7 +21,6 @@ from .server import (
     Issuer,
     build_server,
     record_grant,
-    remove_unused_clients,
     resource_servers,
     revoke_grant,
 )
@@ -162,6 +161,15 @@ class McpAuth(Resource):
     )
     @flow_endpoint
     def authorize(self, params):
+        # Each request may fetch a client_id URL and leaves a pending request (R6).
+        if ratelimit.over_limit('authorize', Setting().get(PluginSettings.AUTHORIZE_RATE_LIMIT)):
+            setResponseHeader('Retry-After', ratelimit.retry_after())
+            raise PageError(
+                'Too many sign-ins',
+                'Too many sign-ins from your network. Try again later.',
+                429,
+            )
+        cherrypy.request.mcp_fetch_clients = True  # the one place a client_id URL is fetched
         query = cherrypy.request.query_string
         grant = _validated_grant(query)
         doc = flow.create_request(query, grant)
@@ -312,6 +320,13 @@ class McpAuth(Resource):
     def register(self, params):
         if not available() or not Setting().get(PluginSettings.DCR_ENABLED):
             raise RestException('Not found.', 404)
+        if ratelimit.over_limit('register', Setting().get(PluginSettings.DCR_RATE_LIMIT)):
+            cherrypy.response.status = 429
+            setResponseHeader('Retry-After', ratelimit.retry_after())
+            return {
+                'error': 'temporarily_unavailable',
+                'error_description': 'Too many registrations from your network. Try again later.',
+            }
         remove_unused_clients()
         if McpClient().find({'source': 'dcr'}).count() >= Setting().get(
             PluginSettings.DCR_MAX_CLIENTS
@@ -417,8 +432,9 @@ class McpAuth(Resource):
     )
     def status(self):
         issuer = get_issuer()
+        problems = [continue_allowlist_problem(), ratelimit.proxy_problem()]
         return {
             'issuer': issuer,
             'continuePrefix': f'{api_url(issuer)}/continue' if issuer else None,
-            'problem': continue_allowlist_problem(),
+            'problems': [p for p in problems if p],
         }

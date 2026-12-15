@@ -25,6 +25,7 @@ def test_collections_and_indexes(server):
         'mcp_auth_code': {('codeHash',), ('expires',)},
         'mcp_auth_grant': {('userId', 'clientId', 'resource')},
         'mcp_auth_refresh': {('tokenHash',), ('grantId',), ('userId',), ('expires',)},
+        'mcp_auth_rate': {('expires',)},
     }
     for model in ALL_MODELS:
         keys = index_keys(model)
@@ -79,7 +80,7 @@ class TestAllowlist:
         status = server.request('/mcp_auth/status', user=admin).json
         assert status['issuer'] == 'https://girder.example.org'
         assert status['continuePrefix'] == CONTINUE
-        assert CONTINUE in status['problem']
+        assert any(CONTINUE in p for p in status['problems'])
         assert server.request('/mcp_auth/status', user=user).status_int == 403
 
 

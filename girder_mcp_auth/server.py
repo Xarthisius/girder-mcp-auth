@@ -11,6 +11,7 @@ import secrets
 import time
 from urllib.parse import parse_qs, urlsplit
 
+import cherrypy
 from authlib.oauth2 import AuthorizationServer, OAuth2Request
 from authlib.oauth2.rfc6749 import ClientMixin, grants
 from authlib.oauth2.rfc6749.errors import (
@@ -174,7 +175,10 @@ def query_client(client_id):
         return None
     if cimd.is_cimd_client_id(client_id):
         try:
-            return Client(cimd.load_client(client_id))
+            # Only /authorize fetches a client_id URL it has not seen: every real client passes
+            # it first, so /token and /revoke cannot be made to fetch arbitrary URLs (R6).
+            unknown = getattr(cherrypy.request, 'mcp_fetch_clients', False)
+            return Client(cimd.load_client(client_id, fetch_unknown=unknown))
         except cimd.CimdError as e:
             raise InvalidClientError(description=str(e)) from None
     doc = McpClient().findOne({'clientId': client_id, 'source': 'dcr'})
@@ -521,21 +525,6 @@ class Revocation(RevocationEndpoint):
         query = {'grantId': ref['grantId'], 'chainId': ref.get('chainId')}
         Token().removeWithQuery({f'mcp.{k}': v for k, v in query.items()})
         McpRefreshToken().removeWithQuery(query)
-
-
-#: A DCR client with no grant this long after registering is deleted (D13).
-UNUSED_CLIENT_LIFETIME = datetime.timedelta(hours=24)
-
-
-def remove_unused_clients():
-    """Delete DCR clients that never got a grant, so junk registrations cannot fill the cap."""
-    McpClient().removeWithQuery(
-        {
-            'source': 'dcr',
-            'created': {'$lt': utcnow() - UNUSED_CLIENT_LIFETIME},
-            'clientId': {'$nin': McpGrant().collection.distinct('clientId')},
-        }
-    )
 
 
 class Registration(ClientRegistrationEndpoint):

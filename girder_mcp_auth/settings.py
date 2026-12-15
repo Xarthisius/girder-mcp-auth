@@ -20,8 +20,13 @@ class PluginSettings:
     REFRESH_TOKEN_MAX_LIFETIME = 'mcp_auth.refresh_token_max_lifetime'
     DCR_ENABLED = 'mcp_auth.dcr_enabled'
     DCR_MAX_CLIENTS = 'mcp_auth.dcr_max_clients'
-    #: Registrations per client IP per hour.
+    #: Registrations per client IP per hour; 0 for no limit (R7).
     DCR_RATE_LIMIT = 'mcp_auth.dcr_rate_limit'
+    #: Sign-ins started per client IP per hour; 0 for no limit (R6).
+    AUTHORIZE_RATE_LIMIT = 'mcp_auth.authorize_rate_limit'
+    #: Proxies in front of Girder, each appending to X-Forwarded-For: how the rate limits find
+    #: the client's address (``ratelimit.client_address``).
+    PROXY_COUNT = 'mcp_auth.proxy_count'
     #: Offer ``core.data.own`` (ACL changes) to MCP clients (mcp-auth D3).
     ALLOW_DATA_OWN = 'mcp_auth.allow_data_own'
     #: Let site administrators connect MCP clients (mcp-auth D20).
@@ -68,6 +73,22 @@ def _defaultDcrMaxClients():
 @setting_utilities.default(PluginSettings.DCR_RATE_LIMIT)
 def _defaultDcrRateLimit():
     return 20
+
+
+@setting_utilities.default(PluginSettings.AUTHORIZE_RATE_LIMIT)
+def _defaultAuthorizeRateLimit():
+    # Generous: a campus or company behind one address shares it.
+    return 300
+
+
+@setting_utilities.default(PluginSettings.PROXY_COUNT)
+def _defaultProxyCount():
+    return 1
+
+
+@setting_utilities.validator(PluginSettings.PROXY_COUNT)
+def _validateProxyCount(doc):
+    _validateInt(doc, 0, 5)
 
 
 @setting_utilities.default(PluginSettings.ALLOW_DATA_OWN)
@@ -155,9 +176,9 @@ def _validateDcrMaxClients(doc):
     _validateInt(doc, 0, 10**6)
 
 
-@setting_utilities.validator(PluginSettings.DCR_RATE_LIMIT)
-def _validateDcrRateLimit(doc):
-    _validateInt(doc, 0, 10**4)
+@setting_utilities.validator({PluginSettings.DCR_RATE_LIMIT, PluginSettings.AUTHORIZE_RATE_LIMIT})
+def _validateRateLimit(doc):
+    _validateInt(doc, 0, 10**5)
 
 
 @setting_utilities.validator(PluginSettings.RESOURCE_SERVERS)

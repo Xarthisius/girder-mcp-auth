@@ -15,6 +15,9 @@ const KEYS = [
     'mcp_auth.refresh_token_max_lifetime',
     'mcp_auth.dcr_enabled',
     'mcp_auth.dcr_max_clients',
+    'mcp_auth.dcr_rate_limit',
+    'mcp_auth.authorize_rate_limit',
+    'mcp_auth.proxy_count',
     'mcp_auth.allow_data_own',
     'mcp_auth.allow_admins'
 ];
@@ -63,6 +66,9 @@ const ConfigView = View.extend({
                 ...lifetimes,
                 { key: 'mcp_auth.dcr_enabled', value: checked('#g-mcp-auth-dcr-enabled') },
                 { key: 'mcp_auth.dcr_max_clients', value: number('#g-mcp-auth-dcr-max-clients') },
+                { key: 'mcp_auth.dcr_rate_limit', value: number('#g-mcp-auth-dcr-rate-limit') },
+                { key: 'mcp_auth.authorize_rate_limit', value: number('#g-mcp-auth-authorize-rate-limit') },
+                { key: 'mcp_auth.proxy_count', value: number('#g-mcp-auth-proxy-count') },
                 { key: 'mcp_auth.allow_data_own', value: checked('#g-mcp-auth-allow-data-own') },
                 { key: 'mcp_auth.allow_admins', value: checked('#g-mcp-auth-allow-admins') }
             ]);

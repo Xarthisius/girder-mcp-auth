@@ -133,7 +133,8 @@ one-time), `mcp_auth_grant`, `mcp_auth_refresh` (hashed).
 Settings (`girder_mcp_auth/settings.py`): `mcp_auth.enabled` (default off), `mcp_auth.issuer`
 (bare origin; default the origin of `core.server_root`), `access_token_lifetime` (s, 3600),
 `refresh_token_lifetime` / `refresh_token_max_lifetime` (days, 30 / 90), `dcr_enabled` (on),
-`dcr_max_clients` (1000), `dcr_rate_limit` (per IP per hour, 20), `allow_data_own` (off),
+`dcr_max_clients` (1000), `dcr_rate_limit` and `authorize_rate_limit` (per IP per hour, 20 and
+300; 0 turns one off — P6), `proxy_count` (proxies in front of Girder, 1), `allow_data_own` (off),
 `allow_admins` (off, D20), and
 `resource_servers` (`[{url, name}]`, URLs stored canonical — no credential, D15). https only,
 except `http` on loopback hosts for local development.
@@ -164,7 +165,21 @@ issue also re-checks that the grant's resource is still registered and its scope
 and answers `invalid_grant` if not (clients treat only that as "sign in again"); introspection
 reports a token for a no-longer-registered resource as inactive; each `/register` first deletes
 DCR clients that got no grant within 24 h (D13), so junk registrations cannot close DCR for good.
-DCR per-IP rate limits remain P6. Girder core refuses any repeated parameter, query or form
+P6 added per-IP limits on `/register` and `/authorize` (`ratelimit.py`: a fixed hourly window
+counted in `mcp_auth_rate`, our own few lines rather than `limits`, so it uses Girder's database
+and its per-test isolation). The client's address is **not** Girder's `remote.ip` — that is the
+leftmost `X-Forwarded-For` entry, which a client forges at will — but the one the outermost of
+`proxy_count` proxies saw: `proxy_count` entries in from the right of `X-Forwarded-For` + the
+socket peer (`ratelimit.client_address`). IPv6 counts per /64. The admin page's status warns
+when its own request shows `proxy_count` is wrong: fewer forwarded entries than proxies (the
+proxy sets none, so all clients would share one allowance) or entries with `proxy_count` 0.
+Checked on `deploy-dev` behind Traefik: a forged leftmost entry counts as the real client.
+Deliberately no per-IP limit on `/token`: claude.ai refreshes from Anthropic's shared egress, so
+one would throttle all its users together; instead `/token` and `/revoke` never fetch a
+`client_id` URL not already cached (only `/authorize` does; a cached one still refreshes, so
+withdrawn metadata stops working after `STALE_GRACE` everywhere), and garbage collection also
+removes cached CIMD documents nobody connected, two days past their refresh time — a day past
+the grace, so never one a sign-in may still be using. Girder core refuses any repeated parameter, query or form
 (RFC 6749 §3.1); the request adapter relies on that, and a test pins it.
 Scopes: `core.data.write` implies `core.data.read`, `core.data.own` implies `core.data.write`
 (Girder checks scopes literally, so `expand_scopes` writes implied ones onto the token).
@@ -224,7 +239,7 @@ Left out of the first plan, on purpose (P4 checked the first):
 | P3 | Resource library + example server | **done** 2026-12-14 | `tests/test_resource.py` (real Girder + real MCP server, incl. a token from the full flow calling a tool); the web MCP Inspector against `deploy-dev` (example image behind Traefik, Girder at `girder.local.xarthisius.xyz`): DCR, provider sign-in as a non-admin, consent, token, `whoami` and `list_my_folders` work |
 | P4 | Real-client matrix on a `deploy-dev` (claude.ai needs a publicly reachable one, see P0.1): claude.ai custom connector, Claude Code, MCP Inspector (+ any other client a project names) | **done locally** 2026-12-15 (Claude Code, Inspector); claude.ai deferred (public host) | a table here: client × {discover, register, login, call, refresh, step-up, revoke}, plus: does each send `resource` (D18), and claude.ai's CIMD `client_id` |
 | P5 | Grants UI (Girder web-client plugin page, following the "`girder` global, no runtime import of `@girder/core`" rule) + admin settings page | **done** 2026-12-15 | a Playwright run against a local Girder (scratch database): the account page's **Connected apps** tab lists a CIMD client "from" its domain and a DCR one as "unverified", Disconnect removes it; the admin page shows the allowlist problem, refuses a server with no name, saves canonical URLs and lifetimes past the old maximum; no page errors. On `deploy-dev` the tab lists the user's real clients. Disconnect is `DELETE /mcp_auth/grants/:id`, whose next-call 401 P4 verified |
-| P6 | Hardening: rate limits, DCR caps + GC and CIMD SSRF guard (D13), audit log of grant/revoke/refresh-reuse events, threat-model review against the MCP spec's security-best-practices page | not started | review notes here |
+| P6 | Hardening: rate limits, DCR caps + GC and CIMD SSRF guard (D13), audit log of grant/revoke/refresh-reuse events, threat-model review against the MCP spec's security-best-practices page | in progress: rate limits and R6/R7 done 2026-12-15 (`tests/test_limits.py`); next the audit log (Girder's `auditLogger`), then R13 and the review | review notes here |
 | P7 | Release: versioned package, adopter guide (README), first adopter (SIVACOR) on `deploy-dev` | not started | SIVACOR's 12-P4 passes |
 | P8 | *Proposed:* [autonomous agents](#autonomous-agents-proposed-p8) — agent accounts, approval, client credentials, scope caps, tool allowlists, kill switch | not scheduled; P8.0 first | an agent with no browser calls a tool as itself; disabling it ends its access within the configured window |
 
@@ -431,8 +446,8 @@ Left for later:
 
 | # | item | fix | when |
 |---|---|---|---|
-| R6 | Unauthenticated work with only a per-request bound: a URL `client_id` on `/authorize`, `/token` or `/revoke` triggers a CIMD fetch (now ≤ 5 s each, but unlimited in number); every successfully fetched URL leaves a permanent `McpClient`; every `/authorize` leaves a request and a 6 h Girder `Token`; the DNS lookup before the fetch is bounded only by the resolver's own timeouts. | Caps/GC on the CIMD cache and per-IP limits; consider fetching at `/token` and `/revoke` only for clients already cached (every real client passed `/authorize` first). | P6 |
-| R7 | `mcp_auth.dcr_rate_limit` can be set but is not enforced, so an admin may believe they are protected (the P5 admin page leaves it out for that reason). Garbage collection now keeps the cap from closing DCR for good, but a burst still closes it for up to 24 h. Per-IP needs the client IP: behind a proxy `remote.ip` is the proxy's, so the limit depends on trusting `X-Forwarded-For`. | Enforce it in P6 (with a trusted-proxy setting), or drop the setting until then. | P6 |
+| R6 | Unauthenticated work with only a per-request bound: a URL `client_id` on `/authorize`, `/token` or `/revoke` triggers a CIMD fetch (now ≤ 5 s each, but unlimited in number); every successfully fetched URL leaves a permanent `McpClient`; every `/authorize` leaves a request and a 6 h Girder `Token`; the DNS lookup before the fetch is bounded only by the resolver's own timeouts. | Caps/GC on the CIMD cache and per-IP limits; consider fetching at `/token` and `/revoke` only for clients already cached (every real client passed `/authorize` first). | **done** (P6): `/authorize` limited per IP; only it fetches an uncached `client_id`; unused CIMD documents collected; the OAuth CSRF token lives 15 min, not 6 h. The DNS lookup stays bounded only by the resolver: moving it under the fetch deadline would leave `asyncio.run` waiting on the resolver thread anyway. |
+| R7 | `mcp_auth.dcr_rate_limit` can be set but is not enforced, so an admin may believe they are protected (the P5 admin page leaves it out for that reason). Garbage collection now keeps the cap from closing DCR for good, but a burst still closes it for up to 24 h. Per-IP needs the client IP: behind a proxy `remote.ip` is the proxy's, so the limit depends on trusting `X-Forwarded-For`. | Enforce it in P6 (with a trusted-proxy setting), or drop the setting until then. | **done** (P6): enforced, keyed on the address the outermost trusted proxy saw (`mcp_auth.proxy_count`), with misconfiguration shown on the admin page. |
 | R9 | Disabling the plugin revokes nothing: live MCP tokens keep working against `/api/v1` directly (D10) until they expire (≤ access-token lifetime). | Say so in the adopter/admin docs. | P7 |
 | R13 | D14 falls to cookie tossing: anyone who can set a cookie for this host (a compromised sibling subdomain, or plain-http injection without HSTS) can plant a browser ID they also hold. The `__Host-` prefix would stop it but requires `Path=/` and `Secure`. | Consider `__Host-` with `Path=/` on https deployments; recommend HSTS in the README. | P6 |
 | R14 | `/token`, `/revoke` and `/register` send no CORS headers of their own (only the metadata document does). **Not needed by the web MCP Inspector** (P3 run, 2026-12-14): Girder's log shows its `/register` and `/token` calls coming from its Node backend (`undici`), only `/authorize` and consent from the browser. A client that calls them from page JavaScript would need them; Girder's own `core.cors.allow_origin` is the wrong fix (it sends `Access-Control-Allow-Credentials: true` for the whole API). | If a P4 client needs it: `Access-Control-Allow-Origin: *` without credentials on those three endpoints and an `OPTIONS` override on `McpAuth`. | P4, if seen |
@@ -453,6 +468,8 @@ Nothing released. Built so far:
 - P3 — `resource.py` (`GirderMCPServer`, `IntrospectionVerifier`), `examples/whoami_server.py`,
   `examples/Dockerfile`.
 - P4 — `ScopeChallenge` in `resource.py`; revocation per chain (`chainId`); the Back fix.
+- P6 — `ratelimit.py` and `mcp_auth_rate`; `authorize_rate_limit`, `proxy_count`; `/token` and
+  `/revoke` fetch no uncached `client_id`; `models.remove_unused_clients` covering CIMD.
 - P5 — `web_client/` (Connected apps tab, admin page), `GET /mcp_auth/status`, grant listing
   with `clientHost` and `scopeNames`, the allowlist check as `settings.continue_allowlist_problem`.
 

@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .models import McpClient
+from .models import McpClient, remove_unused_clients
 from .uri import is_secure_or_loopback
 
 #: Seconds for the whole fetch, connect to last byte. A per-read timeout is not enough: a server
@@ -120,13 +120,16 @@ def validate_document(url, doc):
     }
 
 
-def load_client(url):
+def load_client(url, fetch_unknown=True):
     """Return the cached or freshly fetched ``McpClient`` document for a CIMD ``client_id``.
 
-    Raises ``CimdError`` when no usable document is available.
+    With ``fetch_unknown=False``, a URL not cached yet is refused instead of fetched; a cached
+    one is still refreshed as usual. Raises ``CimdError`` when no usable document is available.
     """
     now = datetime.datetime.now(datetime.UTC)
     cached = McpClient().findOne({'clientId': url, 'source': 'cimd'})
+    if not cached and not fetch_unknown:
+        raise CimdError('Unknown client. Sign in again.')
     if cached and cached['refreshAt'] > now:
         return cached
     try:
@@ -135,6 +138,8 @@ def load_client(url):
         if cached and cached['refreshAt'] + STALE_GRACE > now:
             return cached
         raise
+    if not cached:
+        remove_unused_clients()
     client = cached or {'clientId': url, 'source': 'cimd', 'created': now}
     client.update(metadata=metadata, fetched=now, refreshAt=now + CACHE_FOR)
     return McpClient().save(client)

@@ -2,8 +2,8 @@
 p.
   Let MCP clients such as Claude connect to MCP servers on this site, with the access each user
   approves.
-if status.problem
-  .alert.alert-warning.g-mcp-auth-problem= status.problem
+each problem in status.problems
+  .alert.alert-warning.g-mcp-auth-problem= problem
 form#g-mcp-auth-settings-form(role="form")
   .checkbox
     label
@@ -40,10 +40,26 @@ form#g-mcp-auth-settings-form(role="form")
     label
       input#g-mcp-auth-dcr-enabled(type="checkbox", checked=settings['mcp_auth.dcr_enabled'])
       |  Allow dynamic client registration (needed by the MCP Inspector; Claude does not use it)
+  .row
+    .form-group.col-sm-4
+      label.control-label(for="g-mcp-auth-dcr-max-clients") Most dynamically registered clients
+      input#g-mcp-auth-dcr-max-clients.form-control.input-sm(
+        type="number", min="0", value=settings['mcp_auth.dcr_max_clients'])
+    .form-group.col-sm-4
+      label.control-label(for="g-mcp-auth-dcr-rate-limit") Registrations per address per hour
+      input#g-mcp-auth-dcr-rate-limit.form-control.input-sm(
+        type="number", min="0", value=settings['mcp_auth.dcr_rate_limit'])
+    .form-group.col-sm-4
+      label.control-label(for="g-mcp-auth-authorize-rate-limit") Sign-ins per address per hour
+      input#g-mcp-auth-authorize-rate-limit.form-control.input-sm(
+        type="number", min="0", value=settings['mcp_auth.authorize_rate_limit'])
   .form-group
-    label.control-label(for="g-mcp-auth-dcr-max-clients") Most dynamically registered clients
-    input#g-mcp-auth-dcr-max-clients.form-control.input-sm(
-      type="number", min="0", value=settings['mcp_auth.dcr_max_clients'])
+    label.control-label(for="g-mcp-auth-proxy-count") Proxies in front of Girder
+    input#g-mcp-auth-proxy-count.form-control.input-sm(
+      type="number", min="0", max="5", value=settings['mcp_auth.proxy_count'])
+    p.help-block.
+      A limit of 0 turns it off. The limits find each client's address in the X-Forwarded-For
+      header that these proxies add, so each must add to it; 0 means clients reach Girder directly.
   .checkbox
     label
       input#g-mcp-auth-allow-data-own(type="checkbox", checked=settings['mcp_auth.allow_data_own'])
