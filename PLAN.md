@@ -35,6 +35,8 @@
   host or a tunnel (P0.1), so it is done later, before P7, and until then D18's lenient case
   stays.
 - **Conventions:** `CLAUDE.md` — ease of understanding first, use libraries, less code.
+- **Proposed, not scheduled:** [autonomous agents](#autonomous-agents-proposed-p8) (D21–D24,
+  P8). P5–P7 do not build any of it; P5 only must not preclude it.
 - **Blocked on:** nothing.
 - **Minimum Girder version: 5.0.25** — the first release with the OAuth plugin's
   `ALLOWED_REDIRECTS` (D8 depends on it).
@@ -216,6 +218,7 @@ Left out of the first plan, on purpose (P4 checked the first):
 | P5 | Grants UI (Girder web-client plugin page, following the "`girder` global, no runtime import of `@girder/core`" rule) + admin settings page | not started | a user can see and revoke a client; a revoked client's next call is 401 within the cache window |
 | P6 | Hardening: rate limits, DCR caps + GC and CIMD SSRF guard (D13), audit log of grant/revoke/refresh-reuse events, threat-model review against the MCP spec's security-best-practices page | not started | review notes here |
 | P7 | Release: versioned package, adopter guide (README), first adopter (SIVACOR) on `deploy-dev` | not started | SIVACOR's 12-P4 passes |
+| P8 | *Proposed:* [autonomous agents](#autonomous-agents-proposed-p8) — agent accounts, approval, client credentials, scope caps, tool allowlists, kill switch | not scheduled; P8.0 first | an agent with no browser calls a tool as itself; disabling it ends its access within the configured window |
 
 ### P4 — real-client matrix
 
@@ -334,6 +337,41 @@ claude.ai is checked.
    the older one warns and will be removed.
 6. **Introspection vs `GET /token/current` — answered.** Introspection is needed for the audience
    (`mcp.resource`); self-introspection (D15) gives it without a credential store.
+
+## Autonomous agents (proposed, P8)
+
+Raised 2026-12-15. Everything so far assumes a person at a browser consenting for a client
+(Claude Code, claude.ai). A second kind of caller is coming: **an autonomous agent with no
+browser**, e.g. in the Programmable Cloud Lab project, where an agent might one day drive a
+physical lab whose data Girder governs. That integration is uncertain (more likely not than
+yes), so this is planned far enough not to be ruled out, and not built until a project needs
+it. P5 must not preclude it: its admin and user pages should have room for an "Agents" list.
+
+**Requirements** (from the user, 2026-12-15): each agent has a human owner, an affiliation and
+a purpose; an administrator vets it before it works — site admins first, later a delegated group
+(say, lab managers); it may be limited to a list of tools; it runs in a Kubernetes cluster we
+control, separate from both the lab and the data system; it acts **either as itself or on
+behalf of its owner**, depending on the scenario; and the interactive flow (P1–P4) stays.
+
+**Proposed decisions** (move to the D table when accepted):
+
+| # | proposal | why |
+|---|---|---|
+| D21 | **An agent is a principal of its own: a Girder account of kind *agent*,** linked to its owner's account, with affiliation and purpose; it cannot log in (no password, no provider). It starts `pending`; an approver enables it. Approvers are site admins, behind one check (`can_approve_agents(user)`) so that a setting naming a Girder group (`mcp_auth.agent_approvers_group`) can extend it later. An agent's data access is Girder's own ACLs: folders are shared with the agent account, not inherited from the owner. | Uses what Girder has — accounts, ACLs, `pending`/`enabled`/`disabled`, `verifyLogin` — so access, approval and disablement need no new model. Requests are logged as the agent, never as its owner. |
+| D22 | **Two ways to get a token.** *As itself:* the client-credentials grant, the agent authenticating with `private_key_jwt` (RFC 7523): the plugin stores its public key, there is no shared secret; access tokens of minutes, no refresh token. *On behalf of its owner:* the owner approves once in a browser — the device authorization grant (RFC 8628) suits a headless agent — and the agent, a registered confidential client, then refreshes within D5's caps; tokens act as the owner and record the agent (`mcp.agentId`) for audit. Both: never `core.user_auth` (D3), scopes within the agent's cap (D23). An exception to D6 (public clients only), for registered agents alone. | Client credentials is the standard grant for a caller with no user; a key pair keeps nothing secret on the server. Acting for the owner without a browser is what the device grant is for. Later, the cluster's own service-account tokens (projected, signed by its OIDC issuer) could replace the stored key via the JWT-bearer grant — no key to rotate. |
+| D23 | **Each agent has a scope cap and an optional tool allowlist**, set by its approver. Consent and tokens never exceed the cap. Introspection (D15) returns the allowlist; the resource library hides other tools from `tools/list` and refuses calls to them. | Scopes bound what an agent does with *data*, enforced by Girder. A tool allowlist is a real boundary only for what the MCP server alone can do (driving an instrument): anything that is also a Girder endpoint the token can reach directly (D10), so there the scope is the limit. |
+| D24 | **A kill switch measured in seconds, and an audit trail.** Disabling an agent (or its owner) makes introspection report its tokens inactive (D15, D16) — so for agents the access-token lifetime and the resource library's cache are settings a deployment can shorten. Agent registration, approval, disablement and every token issue are audited (P6's log). | For a lab, "stops within an hour" is not a kill switch. Authorization is not physical safety either: interlocks, limits on instrument operations and human sign-off for dangerous steps belong in the lab's own control layer and MCP server, never here. |
+
+**P8.0 — verify before building** (as P0 did):
+1. MCP's current position on client credentials (an authorization extension) and on the device
+   grant; what the SDKs support.
+2. authlib: client-credentials grant, `private_key_jwt` client authentication (RFC 7523), the
+   device authorization grant (RFC 8628), the JWT-bearer grant — what is there, what the plugin
+   writes.
+3. Girder: an account that can never log in (no password; is an email required, and must it be
+   real?); keeping agents out of user listings and search; what core does with `pending`.
+4. Kubernetes: projected service-account tokens from a cluster separate from Girder's — can the
+   plugin verify them against that cluster's OIDC issuer?
 
 ## Open items
 
