@@ -20,13 +20,16 @@
 ## RESUME HERE
 
 - **State right now:** P2 done (2026-12-14): the whole authorization server works
-  in tests (137 pass) — CIMD/DCR clients, provider or session login, consent, code + PKCE, refresh
-  rotation with reuse detection, revocation, grant management, user-removal cleanup. Not yet
-  exercised by a real MCP client (P4) and no resource library (P3). A security review of P1–P2
+  in tests — CIMD/DCR clients, provider or session login, consent, code + PKCE, refresh
+  rotation with reuse detection, revocation, grant management, user-removal cleanup. P3's code is
+  done (2026-12-14, 146 tests pass): `girder_mcp_auth.resource` and `examples/whoami_server.py`,
+  tested end to end against a real Girder and a real MCP server; only its evidence run with the
+  MCP Inspector is outstanding. Not yet exercised by a real MCP client (P4). A security review of P1–P2
   (2026-12-14, two rounds) fixed token-lifecycle races, decommissioned resources and scopes,
   a cookie bomb and DCR exhaustion; what it left for later is under
   [Security review](#security-review-2026-12-14).
-- **Next action:** P3 — the resource library and an example server.
+- **Next action:** run the example server through the MCP Inspector against a Girder with the
+  plugin (P3's evidence; also settles R14, CORS), then P4.
 - **Conventions:** `CLAUDE.md` — ease of understanding first, use libraries, less code.
 - **Blocked on:** nothing.
 - **Minimum Girder version: 5.0.25** — the first release with the OAuth plugin's
@@ -85,8 +88,8 @@ Never renumber; code comments cite these as `mcp-auth D3` (this repo has no plan
 | D4 | **Scope registry API**: `register_mcp_scope(id, name, description, *, implies=())`, called from an adopting plugin's `load()`. Wraps `TokenScope.describeScope` and adds the consent-page wording. | One call per scope; the consent page lists exactly what was registered. | 2026-12-08 |
 | D5 | **Short access tokens (default 1 h), rotating refresh tokens (default 30 d, sliding, absolute cap 90 d).** Refresh tokens live in the plugin's own collection, **stored hashed**, one-time use; reuse of a spent one revokes the whole grant. | OAuth 2.1 requires rotation (or sender-constraining) for public clients; reuse detection is the cheap half of that. | 2026-12-08 |
 | D6 | **Public clients only, PKCE S256 mandatory, exact redirect-URI match** — except loopback, where the port is ignored per RFC 8252: `127.0.0.1`, `[::1]` **and `localhost`**. A declared loopback URI with no port (Claude Code's CIMD declares `http://localhost/callback` and `http://127.0.0.1/callback`) matches any port at the same host and path. Metadata advertises `token_endpoint_auth_methods_supported: ["none"]`, `code_challenge_methods_supported: ["S256"]`. | That is the shape every MCP client is; confidential-client machinery would be unused surface. Refusing `localhost` would break the clients we target for RFC purity. Confirmed in P0.1. | 2026-12-08, rev. 2026-12-14 |
-| D7 | **Consent is always shown on a new (user, client, resource, scope set)** and remembered as a *grant*; users can list and revoke grants. Revoking a grant deletes its access and refresh tokens. A later request whose scopes the grant already covers skips the page — **except with a loopback redirect URI**, which always shows it. | The consent page is the only place a user sees what an agent can do in their name. Any local program can claim a loopback client's CIMD identity, so for those the page is the only check that the user started the flow. | 2026-12-08, rev. 2026-12-14 |
-| D8 | **Login never mints a Girder token.** Identity at `/authorize` comes from, in order: (a) an existing Girder web session — the `girderToken` cookie, holding `USER_AUTH`, user passes `verifyLogin`; (b) otherwise an OAuth provider login. For (b) `/authorize` renders a provider chooser (or goes straight to the provider if only one is enabled), building the OAuth `state` itself (`<csrfTokenId>.<redirect>`, the format of `OAuth._createStateToken`) with `redirect` = `/mcp_auth/continue/<requestId>`. The plugin binds `oauth.auth_callback.after`: when the state's redirect is a continue URL, it records `user` on the pending request and `preventDefault()`s, so the callback redirects to `/continue` with no token minted, no cookie overwritten and nothing in the URL. `/continue` also handles `?error=` (disabled / unverified / pending accounts). | No password or provider handling of our own; no token crosses the browser; the user's existing web session is neither replaced nor destroyed. The request ID goes in the path because `_add_qparam_to_url` mangles query strings. The `state` format is undocumented, so a test pins it. | 2026-12-08 |
+| D7 | **Consent is always shown on a new (user, client, resource, scope set)** and remembered as a *grant*; users can list and revoke grants. Revoking a grant deletes its access and refresh tokens. A later request whose scopes the grant already covers skips the page **only when the user signed in at a provider during that request** — not when the browser's Girder session picked the account — and **never with a loopback redirect URI**. | The consent page is the only place a user sees what an agent can do in their name. Any local program can claim a loopback client's CIMD identity, so for those the page is the only check that the user started the flow. A session can be a stale one (D8), and the page is where the user sees whose account it is and can use another; the cost is that web-session users see the page on every reconnect. | 2026-12-08, rev. 2026-12-14 (×2) |
+| D8 | **Login never mints a Girder token.** Identity at `/authorize` comes from, in order: (a) an existing Girder web session — the `girderToken` cookie, holding `USER_AUTH`, user passes `verifyLogin`; (b) otherwise an OAuth provider login. For (b) `/authorize` renders a provider chooser (or goes straight to the provider if only one is enabled), building the OAuth `state` itself (`<csrfTokenId>.<redirect>`, the format of `OAuth._createStateToken`) with `redirect` = `/mcp_auth/continue/<requestId>`. The plugin binds `oauth.auth_callback.after`: when the state's redirect is a continue URL, it records `user` on the pending request and `preventDefault()`s, so the callback redirects to `/continue` with no token minted, no cookie overwritten and nothing in the URL. `/continue` also handles `?error=` (disabled / unverified / pending accounts). The consent page (and D20's page) offer **Use another account**: a third decision on the consent form (CSRF-checked) that forgets the identity found and sends the browser to sign in again — needed because a Girder web logout can leave the `girderToken` cookie's token live (seen on deploy-dev, 2026-12-14), so (a) keeps finding the old account. The request remembers the account declined this way, and `/continue` does not take it from the session again: it shows the chooser, naming the account the browser is still signed in as. A provider still signed in as the declined account may hand it back; that login does not count as choosing it, so the consent page shows even with a remembered grant (D7). | No password or provider handling of our own; no token crosses the browser; the user's existing web session is neither replaced nor destroyed. The request ID goes in the path because `_add_qparam_to_url` mangles query strings. The `state` format is undocumented, so a test pins it. | 2026-12-08, rev. 2026-12-14 |
 | D9 | **The resource library translates `Authorization: Bearer` → `Girder-Token`** when it calls Girder on the user's behalf, after validating the token via the plugin's introspection endpoint (D15: audience = this resource, scopes, expiry). | Girder does not read `Authorization` headers; patching Girder core to do so is out of scope. | 2026-12-08 |
 | D10 | **Token "passthrough" is deliberate and bounded — and audience binding only protects other MCP servers, not Girder.** The MCP spec forbids an MCP server forwarding a client's token to an upstream that was not its audience. Here Girder is both issuer and upstream. An MCP access token *is* a Girder token: the client holding it can call `/api/v1` directly with `Girder-Token`, bypassing the MCP server. Against Girder the only limit is the token's scopes (D3); the audience check (D15) stops replay at a *different* MCP resource server on the same Girder. | Written down because a reviewer reading the spec will flag it — and should find the honest version of the reasoning, not an overclaim. | 2026-12-08 |
 | D11 | **MCP servers run as separate services**, not mounted inside Girder's ASGI app. | Long-lived streamed MCP connections would compete with API workers, and a compromised tool server should not share Girder's process. | 2026-12-08 |
@@ -98,7 +101,7 @@ Never renumber; code comments cite these as `mcp-auth D3` (this repo has no plan
 | D17 | **RFC 9207 `iss` in every authorization response** (success and error redirects), with `authorization_response_iss_parameter_supported: true` in metadata. The issuer is the bare origin; metadata is served only at `/.well-known/oauth-authorization-server` (clients try it first for a path-less issuer, and its `issuer` must equal that origin exactly) — no `openid-configuration`. | 2026-07-28 makes `iss` a SHOULD for the AS and a MUST check for clients, and says it will become a MUST; the TS SDK (hence the Inspector) already enforces it. | 2026-12-14 |
 | D18 | **RFC 8707 `resource` binds the token, with one lenient case.** `resource` is compared after canonicalisation (lowercase scheme/host, no trailing slash, no fragment) against the registered resource servers; unknown → `invalid_target`. If a request omits it and exactly one resource server is registered, that one is used; otherwise `invalid_request`. The grant records it; refresh cannot change it. Protected-resource metadata's `resource` is the MCP URL exactly as users enter it, path included. | The spec makes `resource` a client MUST, and the TS SDK sends it on both requests; Anthropic's docs do not mention it, so P4 must check whether claude.ai and Claude Code send it before the lenient case is removed. | 2026-12-14 |
 | D19 | **The consent page shows the redirect URI's host, and warns when the requested redirect URI is loopback** (the same test that makes D7 always ask). Refresh tokens are issued to any client whose `grant_types` include `refresh_token`; `offline_access` is not listed in `scopes_supported`. A spent or unknown refresh token gets `invalid_grant`. | Host display is a spec MUST and the loopback warning a SHOULD, because CIMD cannot stop `localhost` impersonation. Judging the requested URI rather than all declared ones is stricter: a client that also declares an https URI is still warned about when it uses its loopback one. Listing `offline_access` makes Claude and the SDK add it (and can force `prompt=consent`); the spec says not to put it in the resource's scopes. Claude treats only `invalid_grant` as "sign in again". | 2026-12-14, rev. 2026-12-14 |
-| D20 | **Site administrators cannot connect MCP clients unless `mcp_auth.allow_admins` is on (default off).** An admin reaching consent is sent back to the client with `access_denied` ("Administrators cannot connect MCP clients on this site. Use a regular account."); a refresh for an admin fails and revokes the grant, as for a disabled user (D16); introspection reports an admin's token inactive. Turning the setting off therefore ends existing admin connections within the resource library's cache window. | D3 narrows *what* a token does, not *whose data*: Girder's access checks pass admins through every ACL, so `core.data.read`/`write` from an admin reach every folder on the deployment, and a leaked admin token is far worse than a user's. A deployment that wants admin agents opts in. | 2026-12-14 |
+| D20 | **Site administrators cannot connect MCP clients unless `mcp_auth.allow_admins` is on (default off).** An admin reaching consent gets a page naming the account, with **Use another account** and **Cancel**; Cancel sends the client `access_denied` ("Administrators cannot connect MCP clients on this site.") without the login, which a client the user never approved must not learn; a refresh for an admin fails and revokes the grant, as for a disabled user (D16); introspection reports an admin's token inactive. Turning the setting off therefore ends existing admin connections within the resource library's cache window. | D3 narrows *what* a token does, not *whose data*: Girder's access checks pass admins through every ACL, so `core.data.read`/`write` from an admin reach every folder on the deployment, and a leaked admin token is far worse than a user's. A deployment that wants admin agents opts in. | 2026-12-14 |
 
 ## Endpoints the plugin adds
 
@@ -131,7 +134,8 @@ Packaging: one distribution, `girder-mcp-auth`. Base dependencies are `authlib`,
 light, no Girder — because deployments install plugins with a plain `pip install` (an extra
 holding them crash-looped `deploy-dev`, 2026-12-14). Girder and `girder-oauth` are the `plugin`
 extra. `girder_mcp_auth/__init__.py` imports nothing from Girder (a test enforces it), so an MCP
-server can install the resource library alone. Entry point: `girder_mcp_auth.plugin:McpAuthPlugin`.
+server can install the resource library alone — with the `resource` extra (`mcp`, `girder-client`,
+`cachetools`). Entry point: `girder_mcp_auth.plugin:McpAuthPlugin`.
 
 Smaller P2 choices: a missing `scope` is `invalid_scope` (the resource library always sends one);
 a client with no `grant_types` may still refresh; CIMD documents are cached for a fixed hour, with
@@ -155,22 +159,42 @@ leaves every other OAuth redirect on the deployment open).
 
 ## What the resource library provides
 
-`girder_mcp_auth.resource` — depends on `mcp` and `httpx`, **not** on Girder:
+`girder_mcp_auth.resource` (the `resource` extra) — **not** Girder. The `mcp` SDK (2.3) already
+does most of a resource server; the module adds what is Girder-specific, about 90 lines:
 
-- `/.well-known/oauth-protected-resource` (RFC 9728) pointing at the Girder issuer, served both
-  path-inserted (`/.well-known/oauth-protected-resource/<mcp path>`) and at the root, with exactly
-  one entry in `authorization_servers` (claude.ai uses only the first).
-- `401` with the correct `WWW-Authenticate: Bearer resource_metadata=…, scope=…` header on a
-  missing or bad token (a `WWW-Authenticate` on a `200` is ignored by Claude); `403
-  insufficient_scope` with *all* scopes the operation needs, for step-up.
-- A FastMCP `TokenVerifier` backed by self-introspection (D15), with a short positive cache
-  (≤ 60 s, keyed by token hash) so every tool call is not a Girder round-trip. A revoked token
-  therefore lives at most that long — an explicit, documented trade.
-- A per-request authenticated Girder client (`girder_client.GirderClient` with the token set as
-  `Girder-Token`), and a `require_scope("…")` helper for tools.
-- Adopter docs that state the core behaviours above — above all, that an unscoped public endpoint
-  answers a narrow token anonymously.
-- An example server under `examples/` that does nothing project-specific (`whoami`, list my folders).
+- `GirderMCPServer(name, *, girder_url, resource_url, scopes, api_url=None)`, an `MCPServer`
+  wired to the verifier below. `girder_url` may carry the path Girder is served under: the issuer
+  is its canonical origin (`uri.canonical_origin`: lowercase, no credentials, no default port —
+  the same function that produces the plugin's issuer, D17), the API defaults to
+  `{girder_url}/api/v1`, and `api_url` overrides that (e.g. in-cluster). `AuthSettings(issuer_url=issuer, resource_server_url=resource_url,
+  required_scopes=scopes, validate_token_resource=True)`. From that the SDK serves
+  `/.well-known/oauth-protected-resource/<mcp path>` (RFC 9728) with exactly one entry in
+  `authorization_servers` (claude.ai reads only the first) and `scopes_supported` = `scopes`;
+  answers a missing or bad token `401` with `WWW-Authenticate: Bearer resource_metadata=…`, a
+  token missing a required scope `403 insufficient_scope`; and refuses tokens that are expired or
+  whose `aud` is another server (D10).
+- `IntrospectionVerifier`: the SDK's `TokenVerifier`, backed by self-introspection (D15) and
+  checking `iss`, with a positive cache (`cachetools.TTLCache`, 60 s, keyed by token hash) so
+  every tool call is not a Girder round-trip. A revoked token therefore lives at most that long —
+  an explicit, documented trade. A non-ASCII token or a Girder `4xx` is an invalid token (`401`);
+  Girder down (`5xx`, no connection, a non-JSON answer) is an error, not "inactive", so clients do
+  not discard valid tokens during an outage.
+- `GirderMCPServer.girder()`: a `girder_client.GirderClient` acting as the current tool's caller
+  (token set as `Girder-Token`, D9). The SDK runs sync tools on a worker thread, so the
+  synchronous client is fine there.
+- An example server, `examples/whoami_server.py` (`whoami`, `list_my_folders`), nothing
+  project-specific.
+- HTTP goes through `httpx2`, which `mcp` already depends on, so an MCP server installs no second
+  HTTP library. (The plugin's CIMD fetch uses `httpx`.)
+
+Left out of the first plan, on purpose (P4 checks the first two):
+- **`scope=` in `WWW-Authenticate`.** The SDK does not send it; every client in the P0.1 table
+  falls back to the metadata's `scopes_supported`, which lists every scope the server needs.
+- **Metadata at the host root.** The `401` names the path-inserted URL, which clients read first.
+- **`require_scope("…")` per tool.** Servers require every scope their tools need up front (open
+  item 2), so the SDK's server-wide `403` already covers it.
+- **Adopter docs** (that an unscoped public endpoint answers a narrow token anonymously): P7's
+  README.
 
 ## Phases
 
@@ -179,7 +203,7 @@ leaves every other OAuth redirect on the deployment open).
 | P0 | **Verify the assumptions** (list below) | **done** 2026-12-14 | each item answered here with source/measurement |
 | P1 | Plugin skeleton: collections + indexes, settings, scope registry (D4), metadata endpoint at host root, self-introspection (D15), allowlist check at load | **done** 2026-12-14 | 66 tests, 97% line coverage; metadata passes authlib's RFC 8414 + 9207 validators (`tests/test_metadata.py`), and both it and introspection answer through Girder's real ASGI app (`asgiBoundServer`) |
 | P2 | Flows: registration, authorize → login (D8: session cookie, provider chooser, `auth_callback.after` hook) → consent with browser binding (D14), token (code + PKCE, refresh rotation + reuse detection, `verifyLogin` on refresh), revocation, user-removal cleanup (D16); CIMD fetch (D13), `iss` (D17), `resource` binding (D18) | **done** 2026-12-14 (`tests/test_flow.py`, `test_registration.py`, `test_cimd.py`; 119 tests, 94% lines) | pytest-girder tests drive the full flow with a fake OAuth provider, including: the D14 attack fails; no `Token` is minted during login; existing web session survives; `state` format test; disabled user cannot refresh |
-| P3 | Resource library + example server | not started | example server passes the MCP Inspector's auth flow end-to-end |
+| P3 | Resource library + example server | code done 2026-12-14 (`tests/test_resource.py`, incl. a token from the real flow calling a tool); Inspector run pending | example server passes the MCP Inspector's auth flow end-to-end |
 | P4 | Real-client matrix on a `deploy-dev` (claude.ai needs a publicly reachable one, see P0.1): claude.ai custom connector, Claude Code, MCP Inspector (+ any other client a project names) | not started | a table here: client × {discover, register, login, call, refresh, step-up, revoke}, plus: does each send `resource` (D18), and claude.ai's CIMD `client_id` |
 | P5 | Grants UI (Girder web-client plugin page, following the "`girder` global, no runtime import of `@girder/core`" rule) + admin settings page | not started | a user can see and revoke a client; a revoked client's next call is 401 within the cache window |
 | P6 | Hardening: rate limits, DCR caps + GC and CIMD SSRF guard (D13), audit log of grant/revoke/refresh-reuse events, threat-model review against the MCP spec's security-best-practices page | not started | review notes here |
@@ -335,6 +359,7 @@ Nothing released. Built so far:
   `flow.py` (pending request, browser cookie, session user, OAuth state, callback hook), `rest.py`
   (`authorize`, `continue`, `consent`, `token`, `revoke`, `register`, `introspect`, `grants`),
   `pages.py` + `templates/` (Jinja2, autoescaped, CSP, no framing).
+- P3 — `resource.py` (`GirderMCPServer`, `IntrospectionVerifier`), `examples/whoami_server.py`.
 
 ## What was verified, and how
 

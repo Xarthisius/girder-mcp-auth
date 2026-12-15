@@ -108,13 +108,15 @@ def _validateInt(doc, low, high):
 def _validateIssuer(doc):
     value = doc['value'].strip()
     if value:
+        # A bare origin: nothing beyond it, not even credentials, which canonical_resource refuses.
         try:
             origin = canonical_origin(value)
+            bare = canonical_resource(value) == origin
         except ValueError:
-            raise ValidationException('Issuer must be an absolute URL.', 'value') from None
-        if canonical_resource(value) != origin:
+            bare = False
+        if not bare:
             raise ValidationException(
-                'Issuer must be a bare origin (scheme://host[:port]) with no path.', 'value'
+                'Issuer must be a bare http(s) origin (scheme://host[:port]) with no path.', 'value'
             )
         if not is_secure_or_loopback(origin):
             raise ValidationException('Issuer must use https.', 'value')
@@ -189,7 +191,8 @@ def get_issuer():
     """
     issuer = Setting().get(PluginSettings.ISSUER)
     if issuer:
-        return issuer
+        # Canonical again: a value saved by an older validator may keep a default port.
+        return canonical_origin(issuer)
     serverRoot = Setting().get(SettingKey.SERVER_ROOT)
     if serverRoot:
         try:

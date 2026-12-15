@@ -8,6 +8,7 @@ S256-only PKCE, and ``iss`` on errors raised before the hooked response path.
 import datetime
 import hashlib
 import secrets
+import time
 from urllib.parse import parse_qs, urlsplit
 
 from authlib.oauth2 import AuthorizationServer, OAuth2Request
@@ -182,7 +183,9 @@ def query_client(client_id):
 
 
 def resource_servers():
-    return {s['url']: s['name'] for s in Setting().get(PluginSettings.RESOURCE_SERVERS)}
+    # Canonical again: a URL saved by an older validator may keep a default port.
+    servers = Setting().get(PluginSettings.RESOURCE_SERVERS)
+    return {canonical_resource(s['url']): s['name'] for s in servers}
 
 
 def check_resource(request, redirect_uri=None):
@@ -528,8 +531,13 @@ class Registration(ClientRegistrationEndpoint):
     def get_server_metadata(self):
         return build_metadata(get_issuer())
 
-    def generate_client_secret(self, request):
-        return None  # public clients only (D6)
+    def generate_client_info(self, request):
+        # Public clients only (D6): no secret at all. A "client_secret": null fails the TypeScript
+        # SDK's schema (the MCP Inspector), and RFC 7591 needs the expiry only with a secret.
+        return {
+            'client_id': self.generate_client_id(request),
+            'client_id_issued_at': int(time.time()),
+        }
 
     def save_client(self, client_info, client_metadata, request):
         uris = client_metadata.get('redirect_uris')

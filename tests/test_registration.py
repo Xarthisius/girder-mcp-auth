@@ -32,7 +32,8 @@ def test_register_and_sign_in(server, user):
     resp = register(server, INSPECTOR)
     assert resp.status_int == 201, resp.json
     clientId = resp.json['client_id']
-    assert not resp.json.get('client_secret')
+    assert 'client_secret' not in resp.json  # not even null: the TS SDK rejects that
+    assert 'client_secret_expires_at' not in resp.json
 
     browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
     page = browser.follow(

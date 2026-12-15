@@ -19,7 +19,7 @@
 ```bash
 python -m venv .venv && .venv/bin/pip install -e '.[test]'
 .venv/bin/pytest          # needs MongoDB on localhost:27017
-.venv/bin/ruff check girder_mcp_auth tests && .venv/bin/ruff format girder_mcp_auth tests
+.venv/bin/ruff check girder_mcp_auth tests examples && .venv/bin/ruff format girder_mcp_auth tests examples
 ```
 
 The package root (`girder_mcp_auth/__init__.py`) must not import Girder; a test enforces it.

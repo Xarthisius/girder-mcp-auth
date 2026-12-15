@@ -3,6 +3,7 @@ from girder.exceptions import ValidationException
 from girder.models.setting import Setting
 from girder.settings import SettingKey
 
+from girder_mcp_auth.server import resource_servers
 from girder_mcp_auth.settings import PluginSettings, get_issuer
 
 pytestmark = pytest.mark.plugin('mcp_auth')
@@ -33,11 +34,18 @@ def test_issuer_from_server_root(server):
         'girder.example.org',
         'https://girder.example.org/api',
         'http://girder.example.org',
+        'https://user@girder.example.org',
+        'https://:secret@girder.example.org',
     ],
 )
 def test_issuer_rejects(server, value):
     with pytest.raises(ValidationException):
         Setting().set(PluginSettings.ISSUER, value)
+
+
+def test_issuer_is_stored_canonical(server):
+    Setting().set(PluginSettings.ISSUER, 'https://Girder.Example.org:443/')
+    assert get_issuer() == 'https://girder.example.org'
 
 
 def test_issuer_allows_loopback_http(server):
@@ -90,3 +98,19 @@ def test_lifetimes(server):
 def test_booleans(server):
     with pytest.raises(ValidationException):
         Setting().set(PluginSettings.ENABLED, 'yes')
+
+
+def test_values_saved_by_an_older_validator_read_canonical(server):
+    """Values stored before default ports were dropped still read as canonical."""
+    Setting().collection.update_one(
+        {'key': PluginSettings.ISSUER},
+        {'$set': {'value': 'https://girder.example.org:443'}},
+        upsert=True,
+    )
+    Setting().collection.update_one(
+        {'key': PluginSettings.RESOURCE_SERVERS},
+        {'$set': {'value': [{'url': 'https://mcp.example.org:443/mcp', 'name': 'MCP'}]}},
+        upsert=True,
+    )
+    assert get_issuer() == 'https://girder.example.org'
+    assert resource_servers() == {'https://mcp.example.org/mcp': 'MCP'}

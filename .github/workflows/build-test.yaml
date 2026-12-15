@@ -45,8 +45,8 @@ jobs:
         uv pip install -e '.[test]'
     - name: Run Linter
       run: |
-        uv run --no-sync ruff check girder_mcp_auth tests
-        uv run --no-sync ruff format --check girder_mcp_auth tests
+        uv run --no-sync ruff check girder_mcp_auth tests examples
+        uv run --no-sync ruff format --check girder_mcp_auth tests examples
     - name: Run Tests with coverage
       env:
         GIRDER_MAX_CURSOR_TIMEOUT_MS: 60000

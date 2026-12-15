@@ -241,23 +241,25 @@ def test_consent_post_needs_the_form_token(server, user, provider):
     assert forged.status_int == 403
 
 
-def test_remembered_grant_skips_consent_except_for_loopback(server, user, provider):
-    session = {'girderToken': Token().createToken(user)['_id']}
+def test_remembered_grant_skips_consent_after_a_provider_login(server, user, provider):
     web = {'client': WEB_CLIENT, 'redirect': WEB_REDIRECT}
-    first = Browser(server, session).login_and_consent(user['login'], **web)
+    first = Browser(server).login_and_consent(user['login'], **web)
     assert first.headers['Location'].startswith(WEB_REDIRECT)
 
-    again = Browser(server, session).login_and_consent(user['login'], **web)
+    again = Browser(server).login_and_consent(user['login'], **web)
     assert 'code' in query(again)  # no consent page this time
 
-    wider = Browser(server, session)
-    page = wider.follow(wider.authorize(scope='core.data.write', **web))
+    # The browser's session picked the account, maybe a stale one: ask, offering another (D8).
+    session = Browser(server, {'girderToken': Token().createToken(user)['_id']})
+    page = session.sign_in(user['login'], **web)
+    assert page.status_int == 200
+    assert f'Not {user["login"]}?' in body(page)
+
+    page = Browser(server).sign_in(user['login'], scope='core.data.write', **web)
     assert page.status_int == 200  # more scope: ask again
 
-    Browser(server, session).login_and_consent(user['login'])
-    cli = Browser(server, session)
-    page = cli.follow(cli.authorize())
-    assert page.status_int == 200  # loopback: always ask
+    Browser(server).login_and_consent(user['login'])
+    assert Browser(server).sign_in(user['login']).status_int == 200  # loopback: always ask
 
 
 def test_code_is_single_use_and_bound(server, user, provider):
@@ -384,9 +386,14 @@ def test_disabled_user_cannot_refresh(server, user, provider):
 def test_admins_are_refused_unless_allowed(server, admin, provider):
     """D20: an admin's token reaches every folder on the site, whatever its scopes."""
     browser = Browser(server, {'girderToken': Token().createToken(admin)['_id']})
-    params = query(browser.follow(browser.authorize()))
+    page = browser.follow(browser.authorize())
+    assert page.status_int == 200
+    assert f'signed in to this site as <strong>{admin["login"]}</strong>' in body(page)
+    params = query(browser.consent(page, decision='deny'))
     assert params['error'] == 'access_denied'
     assert 'Administrators' in params['error_description']
+    # The client learns the refusal, not whose account it was: it was never approved.
+    assert admin['login'] not in params['error_description']
     assert McpGrant().find().count() == 0
 
     Setting().set(PluginSettings.ALLOW_ADMINS, True)
@@ -399,6 +406,58 @@ def test_admins_are_refused_unless_allowed(server, admin, provider):
     assert server.request('/mcp_auth/introspect', token=access).json == {'active': False}
     assert refresh(server, tokens['refresh_token']).json['error'] == 'invalid_grant'
     assert McpGrant().find().count() == 0
+
+
+def test_another_account(server, user, admin, provider):
+    """The browser's session picked an account; the user signs in as someone else instead."""
+    browser = Browser(server, {'girderToken': Token().createToken(admin)['_id']})
+    refused = browser.follow(browser.authorize())  # the admin page offers it (D20)
+    resp = browser.consent(refused, decision='switch')
+    assert resp.headers['Location'].startswith(
+        'https://idp.example/'
+    )  # one provider: straight there
+    page = browser.follow(
+        browser.follow(browser.provider_callback(resp.headers['Location'], user['login']))
+    )
+    assert f'act as <strong>{user["login"]}</strong>' in body(page)
+    assert f'Not {user["login"]}?' in body(page)  # the consent page offers it too
+    redirect = browser.consent(page)
+    assert exchange(server, browser, redirect).status_int == 200
+    assert McpGrant().findOne()['userId'] == user['_id']
+
+
+@pytest.mark.parametrize('providers', [[], ['fake']])
+def test_declined_session_is_not_taken_again(server, user, admin, provider, providers):
+    """The browser's session, still the declined account, is not taken again: a password user
+    signs in to the site as another account and continues with that session."""
+    Setting().set('oauth.providers_enabled', providers)
+    browser = Browser(server, {'girderToken': Token().createToken(admin)['_id']})
+    refused = browser.follow(browser.authorize())
+    browser.consent(refused, decision='switch')
+    browser.consent(refused, decision='switch')  # again, say after Back: still declined
+    requestId = latest_request_id()
+
+    again = browser.get(f'/mcp_auth/continue/{requestId}')
+    assert again.status_int == 200
+    assert f'still signed in to this site as <strong>{admin["login"]}</strong>' in body(again)
+
+    browser.cookies['girderToken'] = Token().createToken(user)['_id']  # signed in as the user
+    page = browser.follow(browser.get(f'/mcp_auth/continue/{requestId}'))
+    assert f'act as <strong>{user["login"]}</strong>' in body(page)
+
+
+def test_declined_account_from_the_provider_is_asked_again(server, user, provider):
+    """The provider, still signed in as the declined account, hands it back: no remembered grant
+    connects it without the page."""
+    web = {'client': WEB_CLIENT, 'redirect': WEB_REDIRECT}
+    Browser(server).login_and_consent(user['login'], **web)  # a remembered grant
+    browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
+    resp = browser.consent(browser.sign_in(user['login'], **web), decision='switch')
+    page = browser.follow(
+        browser.follow(browser.provider_callback(resp.headers['Location'], user['login']))
+    )
+    assert page.status_int == 200
+    assert f'Not {user["login"]}?' in body(page)
 
 
 def test_refresh_lifetime_is_capped(server, user, provider):
