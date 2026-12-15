@@ -122,7 +122,11 @@ class GirderMCPServer(MCPServer):
 
     def girder(self):
         """A Girder client acting as the caller of the current tool, with only their token's
-        scopes (mcp-auth D3, D10)."""
+        scopes (mcp-auth D3, D10).
+
+        Each request opens its own connection; a tool making many can wrap them in
+        ``with client.session():`` to reuse one.
+        """
         client = GirderClient(apiUrl=self.api_url)
         client.setToken(get_access_token().token)
         return client
