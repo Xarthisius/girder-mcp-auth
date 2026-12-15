@@ -140,7 +140,7 @@ class Client(ClientMixin):
     def host(self):
         """The domain that publishes a CIMD client's metadata, which pages show next to its
         self-chosen name; None for a DCR client, whose name nothing vouches for."""
-        return urlsplit(self.doc['clientId']).hostname if self.doc['source'] == 'cimd' else None
+        return cimd.client_host(self.doc['clientId'])
 
     def get_client_id(self):
         return self.doc['clientId']

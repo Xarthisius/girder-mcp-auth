@@ -8,9 +8,23 @@ from girder.plugin import GirderPlugin, getPlugin, registerPluginStaticContent
 from . import flow, metadata, ratelimit, rest
 from .models import ALL_MODELS, McpAuthCode, McpAuthRequest, McpGrant, McpRefreshToken
 from .scopes import _registerCoreScopes
-from .settings import continue_allowlist_problem
+from .server import revoke_grant
+from .settings import PluginSettings, client_allowed, continue_allowlist_problem
 
 logger = logging.getLogger(__name__)
+
+
+def disconnect_unlisted_clients(event):
+    """``model.setting.save.after``: when ``client_hosts`` changes, delete the grants, and so the
+    tokens, of every client it no longer allows (D25). Its access tokens are Girder tokens, which
+    would keep working against /api/v1 until they expire; and listing the host again must not
+    bring them back without the user.
+    """
+    if event.info['key'] != PluginSettings.CLIENT_HOSTS:
+        return
+    for grant in McpGrant().find({}, fields=['clientId']):
+        if not client_allowed(grant['clientId']):
+            revoke_grant(grant['_id'])
 
 
 def remove_user_data(event):
@@ -40,6 +54,7 @@ class McpAuthPlugin(GirderPlugin):
 
         events.bind('oauth.auth_callback.after', 'mcp_auth', flow.on_oauth_callback)
         events.bind('model.user.remove', 'mcp_auth', remove_user_data)
+        events.bind('model.setting.save.after', 'mcp_auth', disconnect_unlisted_clients)
         auditLogger.addFilter(ratelimit.mask_secrets)  # once: the same function is not re-added
 
         # The grants tab and the admin page (P5). The bundle is built from web_client/.

@@ -3,9 +3,11 @@
 import pytest
 from girder.exceptions import ValidationException
 from girder.models.setting import Setting
+from girder.models.token import Token
 
 from girder_mcp_auth import cimd as cimd_module
 from girder_mcp_auth.metadata import build_metadata
+from girder_mcp_auth.models import McpGrant
 from girder_mcp_auth.settings import PluginSettings, client_allowed
 
 from .conftest import CLI_CLIENT, ISSUER, Browser, body
@@ -41,6 +43,8 @@ def test_matching(server):
     assert not client_allowed('https://labs.example/client.json')  # *. is subdomains only
     assert not client_allowed('https://evillabs.example/client.json')
     assert not client_allowed('kBUHvMFmY3Vs9Jx2')  # a DCR client
+    assert not client_allowed('https://cli.example:8443/oauth/metadata')  # another port
+    assert not client_allowed('http://cli.example/oauth/metadata')  # not a CIMD client ID
 
 
 def test_unlisted_client_is_refused_before_any_fetch(server, monkeypatch):
@@ -65,9 +69,17 @@ def test_a_list_closes_registration(server):
     assert 'registration_endpoint' not in build_metadata(ISSUER)
 
 
-def test_removing_a_host_cuts_its_clients_off(server, user, provider):
+def test_removing_a_host_disconnects_its_clients(server, user, provider):
+    """Their access tokens are Girder tokens: they must go, not only fail introspection."""
     tokens = issue_tokens(server, user)
+    allow('claude.ai', 'cli.example')
+    assert McpGrant().find().count() == 1  # still listed: untouched
     allow('claude.ai')
+    assert McpGrant().find().count() == 0
+    assert Token().findOne({'_id': tokens['access_token']}) is None
     introspected = server.request('/mcp_auth/introspect', token=tokens['access_token']).json
     assert introspected == {'active': False}
     assert refresh(server, tokens['refresh_token']).json['error'] == 'invalid_client'
+    # Listing it again brings nothing back without the user.
+    allow('claude.ai', 'cli.example')
+    assert refresh(server, tokens['refresh_token']).json['error'] == 'invalid_grant'

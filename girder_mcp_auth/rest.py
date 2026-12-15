@@ -35,7 +35,6 @@ from .settings import (
     PluginSettings,
     admin_refused,
     api_url,
-    client_allowed,
     continue_allowlist_problem,
     dcr_enabled,
     get_issuer,
@@ -388,9 +387,8 @@ class McpAuth(Resource):
         if not user or user.get('status', 'enabled') != 'enabled' or admin_refused(user):
             return INACTIVE
         mcp = token['mcp']
-        # A resource server removed from the settings is decommissioned, and a client whose host
-        # is no longer allowed is cut off (D25): their tokens stop here.
-        if mcp['resource'] not in resource_servers() or not client_allowed(mcp['clientId']):
+        # A resource server removed from the settings is decommissioned: its tokens stop here.
+        if mcp['resource'] not in resource_servers():
             return INACTIVE
         return {
             'active': True,
@@ -421,9 +419,7 @@ class McpAuth(Resource):
                 'clientName': grant.get('clientName'),
                 # Shown next to the self-chosen name, as on the consent page (R4); None for a DCR
                 # client, whose name nothing vouches for.
-                'clientHost': urlsplit(grant['clientId']).hostname
-                if cimd.is_cimd_client_id(grant['clientId'])
-                else None,
+                'clientHost': cimd.client_host(grant['clientId']),
                 'resource': grant['resource'],
                 'resourceName': names.get(grant['resource'], grant['resource']),
                 'scope': grant['scope'],

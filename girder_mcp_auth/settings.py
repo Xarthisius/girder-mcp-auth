@@ -1,5 +1,4 @@
 import re
-from urllib.parse import urlsplit
 
 from girder.exceptions import ValidationException
 from girder.models.setting import Setting
@@ -8,6 +7,7 @@ from girder.utility import setting_utilities
 from girder_oauth.rest import OAuth
 from girder_oauth.settings import PluginSettings as OAuthSettings
 
+from . import cimd
 from .uri import canonical_origin, canonical_resource, is_secure_or_loopback
 
 
@@ -235,12 +235,13 @@ def _validateClientHosts(doc):
 
 def client_allowed(clientId):
     """Whether a client may connect: any while ``mcp_auth.client_hosts`` is empty, else only a
-    CIMD client from a listed host (mcp-auth D25). A DCR client's ID is no URL, so has no host.
+    CIMD client from a listed host (mcp-auth D25): not a DCR client, which has no host, nor one
+    whose URL names a port, which no entry does.
     """
     hosts = Setting().get(PluginSettings.CLIENT_HOSTS)
     if not hosts:
         return True
-    host = urlsplit(clientId).hostname
+    host = cimd.client_host(clientId)
     return host is not None and any(
         host == entry or (entry.startswith('*.') and host.endswith(entry[1:])) for entry in hosts
     )

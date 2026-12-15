@@ -31,7 +31,8 @@ form#g-mcp-auth-settings-form(role="form")
       Leave empty to let any MCP client ask users for access. Otherwise only clients whose
       metadata is published at one of these hosts can connect, one per line: #[code claude.ai]
       is that host only, #[code *.example.org] its subdomains. A list also turns off dynamic
-      client registration, and removing a host cuts off its clients at once.
+      client registration. Removing a host disconnects its clients at once; if it is listed
+      again, their users must connect them again.
   .row
     .form-group.col-sm-4
       label.control-label(for="g-mcp-auth-access-lifetime") Access token lifetime (seconds)
@@ -45,10 +46,14 @@ form#g-mcp-auth-settings-form(role="form")
       label.control-label(for="g-mcp-auth-refresh-max-lifetime") Sign in again after (days)
       input#g-mcp-auth-refresh-max-lifetime.form-control.input-sm(
         type="number", min="1", value=settings['mcp_auth.refresh_token_max_lifetime'])
-  .checkbox
+  - const dcrClosed = settings['mcp_auth.client_hosts'].length > 0
+  .checkbox(class=dcrClosed ? 'disabled' : '')
     label
-      input#g-mcp-auth-dcr-enabled(type="checkbox", checked=settings['mcp_auth.dcr_enabled'])
+      input#g-mcp-auth-dcr-enabled(
+        type="checkbox", checked=settings['mcp_auth.dcr_enabled'] && !dcrClosed, disabled=dcrClosed)
       |  Allow dynamic client registration (needed by the MCP Inspector; Claude does not use it)
+    if dcrClosed
+      p.help-block Off while Allowed clients lists hosts.
   .row
     .form-group.col-sm-4
       label.control-label(for="g-mcp-auth-dcr-max-clients") Most dynamically registered clients
