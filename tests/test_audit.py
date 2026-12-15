@@ -84,6 +84,7 @@ def test_registration_and_rate_limit(server, audited):
     [registered] = events(audited, 'client_register')
     assert registered['clientId'] == clientId
     assert registered['clientName'] == 'MCP Inspector'
+    assert registered['redirectUriCount'] == 1
     for _ in range(3):
         assert register(server, INSPECTOR).status_int == 429
     # Once per client and window, however many requests are refused.
@@ -109,6 +110,13 @@ def requests_logged(records, endpoint):
     return [
         d for msg, d in records if msg == 'rest.request' and d['route'] == ('mcp_auth', endpoint)
     ]
+
+
+@pytest.mark.parametrize('name', ['x' * 101, {'nested': 'object'}, 7])
+def test_registration_logs_only_a_short_name(server, audited, name):
+    assert register(server, {**INSPECTOR, 'client_name': name}).status_int == 201
+    [registered] = events(audited, 'client_register')
+    assert registered['clientName'] is None
 
 
 def test_secrets_are_masked_in_the_request_log(server, user, provider, audited):

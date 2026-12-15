@@ -578,11 +578,13 @@ class Registration(ClientRegistrationEndpoint):
                 'created': utcnow(),
             }
         )
+        # From an anonymous caller, unchecked by authlib: only what is small enough to keep.
+        name = client_metadata.get('client_name')
         audit(
             'client_register',
             clientId=doc['clientId'],
-            clientName=client_metadata.get('client_name'),
-            redirectUris=uris,
+            clientName=name if isinstance(name, str) and len(name) <= 100 else None,
+            redirectUriCount=len(uris),
         )
         return Client(doc)
 

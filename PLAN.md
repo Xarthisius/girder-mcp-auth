@@ -198,7 +198,8 @@ without that plugin they go nowhere. Events: `consent` (once the code is issued;
 a remembered grant skipped the page), `grant_disconnect` (`userId` is the grant's owner; the record's own
 user says who did it), `token_revoke` (RFC 7009, one chain), `refresh_reuse` (D5),
 `refresh_refused` (disabled, removed or admin, D16/D20, with the reason), `client_register`
-(DCR), and `rate_limit` (once per client and window; Girder's request log has every refused
+(DCR; the name only if a string of ≤ 100 characters, and the number of redirect URIs — the
+caller is anonymous and authlib checks neither), and `rate_limit` (once per client and window; Girder's request log has every refused
 request anyway). Each carries `clientAddress`, the rate limits' address, because the record's
 `ip` is forgeable. Girder 5.0.27's `audit_logs` stores every request's parameters unredacted,
 which would put codes, PKCE verifiers and refresh tokens in the database in clear (Girder's
