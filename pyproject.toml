@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "girder-mcp-auth"
 dynamic = ["version"]
 description = "Girder as an OAuth 2.1 authorization server for MCP clients, and a resource-server library for MCP servers built on it."
-readme = "PLAN.md"
+readme = "README.md"
 requires-python = ">=3.12"
 # No Girder in the base install, so an MCP server can install girder_mcp_auth.resource on its
 # own. Deployments install plugins with a plain `pip install`, so everything the plugin needs
