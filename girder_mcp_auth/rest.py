@@ -7,7 +7,13 @@ import cherrypy
 from authlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
 from girder.api import access
 from girder.api.describe import Description, autoDescribeRoute, describeRoute
-from girder.api.rest import Resource, getBodyJson, getCurrentToken, setResponseHeader
+from girder.api.rest import (
+    Resource,
+    disableAuditLog,
+    getBodyJson,
+    getCurrentToken,
+    setResponseHeader,
+)
 from girder.exceptions import AccessException, RestException
 from girder.models.setting import Setting
 from girder.models.user import User
@@ -15,6 +21,7 @@ from girder.models.user import User
 from . import cimd, flow, pages, ratelimit
 from .models import McpClient, McpGrant, remove_unused_clients
 from .pages import PageError
+from .ratelimit import audit
 from .scopes import mcp_scopes
 from .server import (
     GirderOAuth2Request,
@@ -239,7 +246,7 @@ class McpAuth(Resource):
         # loopback client's identity (D7, D19).
         remembered = existing and set(doc['scope']) <= set(existing['scope'])
         if remembered and doc.get('fromProvider') and not loopback:
-            return self._approve(doc, user, grant)
+            return self._approve(doc, user, grant, remembered=True)
 
         offered = mcp_scopes()
         return pages.render(
@@ -280,13 +287,22 @@ class McpAuth(Resource):
             _deny(doc)
         return self._approve(doc, user, _validated_grant(doc['query'], user))
 
-    def _approve(self, doc, user, grant):
+    def _approve(self, doc, user, grant, remembered=False):
         stored = record_grant(user, grant.client, doc['resource'], doc['scope'])
         grant.request.mcp_grant_id = stored['_id']
         flow.finish_request(doc)
         resp = SERVER.create_authorization_response(grant.request, grant_user=user, grant=grant)
         if not resp.location:
             raise PageError('Cannot connect', 'The request could not be completed.', resp.status)
+        audit(
+            'consent',
+            grantId=stored['_id'],
+            userId=user['_id'],
+            clientId=grant.client.get_client_id(),
+            resource=doc['resource'],
+            scope=doc['scope'],
+            remembered=remembered,
+        )
         _redirect(resp)
 
     # --- token, revocation, registration (machine-to-machine) -----------------------------------
@@ -352,6 +368,7 @@ class McpAuth(Resource):
             'reported as <code>{"active": false}</code>.'
         )
     )
+    @disableAuditLog  # called on every resource-server cache miss; nothing worth keeping
     def introspect(self):
         setResponseHeader('Cache-Control', 'no-store')
         if not available():
@@ -425,6 +442,13 @@ class McpAuth(Resource):
         if grant['userId'] != user['_id'] and not user['admin']:
             raise AccessException('This grant belongs to another user.')
         revoke_grant(grant['_id'])
+        # By the grant's user or an admin: the audit record's own userId says which.
+        audit(
+            'grant_disconnect',
+            grantId=grant['_id'],
+            userId=grant['userId'],
+            clientId=grant['clientId'],
+        )
 
     @access.admin
     @autoDescribeRoute(

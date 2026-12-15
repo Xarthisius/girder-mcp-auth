@@ -1,10 +1,12 @@
-"""Per-client-IP request limits for the unauthenticated endpoints that create state (R6, R7)."""
+"""Who the client is: per-IP limits on the unauthenticated endpoints that create state (R6,
+R7), and audit events that record the same address."""
 
 import datetime
 import ipaddress
 import time
 
 import cherrypy
+from girder import auditLogger
 from girder.models.setting import Setting
 from pymongo import ReturnDocument
 
@@ -12,6 +14,9 @@ from .models import McpRateCount
 from .settings import PluginSettings
 
 WINDOW = 3600
+
+#: Parameters of our endpoints that hold secrets (codes, PKCE verifiers, tokens).
+SECRET_PARAMS = {'code', 'code_verifier', 'refresh_token', 'token'}
 
 
 def client_address(forwarded, peer, proxies):
@@ -38,7 +43,7 @@ def _bucket(address):
     return str(ip)
 
 
-def _request_address():
+def request_address():
     request = cherrypy.request
     return client_address(
         request.headers.get('X-Forwarded-For'),
@@ -47,6 +52,32 @@ def _request_address():
         getattr(request, 'wsgi_environ', {}).get('REMOTE_ADDR') or request.remote.ip,
         Setting().get(PluginSettings.PROXY_COUNT),
     )
+
+
+def audit(event, **details):
+    """Log ``mcp_auth.<event>`` to Girder's audit log; ``details`` must be storable in MongoDB.
+
+    The bundled ``audit_logs`` plugin stores it with time, user and Girder's ``remote.ip``, which
+    a client can forge, so ``clientAddress`` adds the address the limits count. Without that
+    plugin events go nowhere.
+    """
+    details['clientAddress'] = request_address()
+    auditLogger.info(f'mcp_auth.{event}', extra={'details': details})
+
+
+def mask_secrets(record):
+    """A filter on Girder's audit logger: mask secrets in the record of each request to our
+    endpoints.
+
+    The ``audit_logs`` plugin stores every request's parameters, unredacted in Girder 5.0.27.
+    A filter rather than ``@disableAuditLog``: failed attempts keep their record, and so does a
+    request Girder refuses before our handler runs (a repeated parameter).
+    """
+    if record.msg == 'rest.request' and record.details['route'][:1] == ('mcp_auth',):
+        details = record.details
+        params = {k: '***' if k in SECRET_PARAMS else v for k, v in details['params'].items()}
+        record.details = {**details, 'params': params}
+    return True
 
 
 def proxy_problem():
@@ -86,7 +117,7 @@ def over_limit(name, limit):
         return False
     window = int(time.time()) // WINDOW
     doc = McpRateCount().collection.find_one_and_update(
-        {'_id': f'{name}:{_bucket(_request_address())}:{window}'},
+        {'_id': f'{name}:{_bucket(request_address())}:{window}'},
         {
             '$inc': {'count': 1},
             '$setOnInsert': {
@@ -96,6 +127,9 @@ def over_limit(name, limit):
         upsert=True,
         return_document=ReturnDocument.AFTER,
     )
+    # One event per client and window; the request log already has each refused request.
+    if doc['count'] == limit + 1:
+        audit('rate_limit', endpoint=name, limit=limit)
     return doc['count'] > limit
 
 
