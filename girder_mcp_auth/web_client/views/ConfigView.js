@@ -10,6 +10,7 @@ const KEYS = [
     'mcp_auth.enabled',
     'mcp_auth.issuer',
     'mcp_auth.resource_servers',
+    'mcp_auth.client_hosts',
     'mcp_auth.access_token_lifetime',
     'mcp_auth.refresh_token_lifetime',
     'mcp_auth.refresh_token_max_lifetime',
@@ -62,9 +63,16 @@ const ConfigView = View.extend({
                 { key: 'mcp_auth.enabled', value: checked('#g-mcp-auth-enabled') },
                 { key: 'mcp_auth.issuer', value: this.$('#g-mcp-auth-issuer').val().trim() },
                 { key: 'mcp_auth.resource_servers', value: parseServers(this.$('#g-mcp-auth-resource-servers').val()) },
+                { key: 'mcp_auth.client_hosts', value: this.$('#g-mcp-auth-client-hosts').val().split(/[\s,]+/).filter(Boolean) },
                 { key: 'mcp_auth.access_token_lifetime', value: number('#g-mcp-auth-access-lifetime') },
                 ...lifetimes,
-                { key: 'mcp_auth.dcr_enabled', value: checked('#g-mcp-auth-dcr-enabled') },
+                // Shown off while a client list closes DCR (D25); the saved choice is kept for when
+                // the list is emptied.
+                {
+                    key: 'mcp_auth.dcr_enabled',
+                    value: this.settings['mcp_auth.client_hosts'].length
+                        ? this.settings['mcp_auth.dcr_enabled'] : checked('#g-mcp-auth-dcr-enabled')
+                },
                 { key: 'mcp_auth.dcr_max_clients', value: number('#g-mcp-auth-dcr-max-clients') },
                 { key: 'mcp_auth.dcr_rate_limit', value: number('#g-mcp-auth-dcr-rate-limit') },
                 { key: 'mcp_auth.authorize_rate_limit', value: number('#g-mcp-auth-authorize-rate-limit') },

@@ -6,7 +6,7 @@ import cherrypy
 from girder.models.setting import Setting
 
 from .scopes import mcp_scopes
-from .settings import PluginSettings, api_url, get_issuer
+from .settings import PluginSettings, api_url, dcr_enabled, get_issuer
 
 WELL_KNOWN_PATH = '/.well-known/oauth-authorization-server'
 
@@ -30,7 +30,7 @@ def build_metadata(issuer):
         'client_id_metadata_document_supported': True,
         'authorization_response_iss_parameter_supported': True,
     }
-    if Setting().get(PluginSettings.DCR_ENABLED):
+    if dcr_enabled():
         metadata['registration_endpoint'] = f'{api}/register'
     return metadata
 

@@ -123,6 +123,7 @@ Never renumber; code comments cite these as `mcp-auth D3` (this repo has no plan
 | D18 | **RFC 8707 `resource` binds the token, with one lenient case.** `resource` is compared after canonicalisation (lowercase scheme/host, no trailing slash, no fragment) against the registered resource servers; unknown → `invalid_target`. If a request omits it and exactly one resource server is registered, that one is used; otherwise `invalid_request`. The grant records it; refresh cannot change it. Protected-resource metadata's `resource` is the MCP URL exactly as users enter it, path included. | The spec makes `resource` a client MUST, and the TS SDK sends it on both requests; Anthropic's docs do not mention it, so P4 must check whether claude.ai and Claude Code send it before the lenient case is removed. | 2026-12-14 |
 | D19 | **The consent page shows the redirect URI's host, and warns when the requested redirect URI is loopback** (the same test that makes D7 always ask). Refresh tokens are issued to any client whose `grant_types` include `refresh_token`; `offline_access` is not listed in `scopes_supported`. A spent or unknown refresh token gets `invalid_grant`. | Host display is a spec MUST and the loopback warning a SHOULD, because CIMD cannot stop `localhost` impersonation. Judging the requested URI rather than all declared ones is stricter: a client that also declares an https URI is still warned about when it uses its loopback one. Listing `offline_access` makes Claude and the SDK add it (and can force `prompt=consent`); the spec says not to put it in the resource's scopes. Claude treats only `invalid_grant` as "sign in again". | 2026-12-14, rev. 2026-12-14 |
 | D20 | **Site administrators cannot connect MCP clients unless `mcp_auth.allow_admins` is on (default off).** An admin reaching consent gets a page naming the account, with **Use another account** and **Cancel**; Cancel sends the client `access_denied` ("Administrators cannot connect MCP clients on this site.") without the login, which a client the user never approved must not learn; a refresh for an admin fails and revokes the grant, as for a disabled user (D16); introspection reports an admin's token inactive. Turning the setting off therefore ends existing admin connections within the resource library's cache window. | D3 narrows *what* a token does, not *whose data*: Girder's access checks pass admins through every ACL, so `core.data.read`/`write` from an admin reach every folder on the deployment, and a leaked admin token is far worse than a user's. A deployment that wants admin agents opts in. | 2026-12-14 |
+| D25 | **A deployment can admit only clients from the hosts it lists** (`mcp_auth.client_hosts`, empty by default: any client). An entry is a host, matched exactly (`claude.ai` admits `https://claude.ai/…`, not `sub.claude.ai`), or `*.` and a host, its subdomains only (`*.example.org` admits `lab.example.org`, not `example.org`); a client ID naming a port matches no entry (`cimd.client_host`). The check runs in `query_client`, so before any CIMD fetch and on every endpoint. A non-empty list **closes DCR** whatever `dcr_enabled` says — a DCR client's ID has no host — and drops `registration_endpoint` from the metadata. Taking a host off the list **disconnects its clients**: saving the setting deletes their grants, hence every access and refresh token (`plugin.disconnect_unlisted_clients` on `model.setting.save.after`), so they stop at once — against `/api/v1` too, where an access token is an ordinary Girder token — and listing the host again brings nothing back without the user. While a list is set, the admin page shows DCR off and keeps the saved choice. | Two kinds of adopter: an open research platform (SIVACOR) lets any MCP client ask its users, with the consent page as the check (P6 review §10); others need full control of where agents come from. Wildcards only when written, so an entry never admits more than it says. With DCR open the set would not be closed (anyone can register), so the list closes it rather than leaving a second switch to forget; the MCP Inspector then needs a CIMD URL. Removal as a kill switch: refusing at introspection alone would leave the tokens working against Girder for up to the access-token lifetime (D10), and the grants ready to revive. | 2026-12-15 |
 
 ## Endpoints the plugin adds
 
@@ -150,8 +151,8 @@ Settings (`girder_mcp_auth/settings.py`): `mcp_auth.enabled` (default off), `mcp
 `refresh_token_lifetime` / `refresh_token_max_lifetime` (days, 30 / 90), `dcr_enabled` (on),
 `dcr_max_clients` (1000), `dcr_rate_limit` and `authorize_rate_limit` (per IP per hour, 20 and
 300; 0 turns one off — P6), `proxy_count` (proxies in front of Girder, 1), `allow_data_own` (off),
-`allow_admins` (off, D20), and
-`resource_servers` (`[{url, name}]`, URLs stored canonical — no credential, D15). https only,
+`allow_admins` (off, D20), `client_hosts` (`[]`: any client; else hosts or `*.` hosts, D25),
+and `resource_servers` (`[{url, name}]`, URLs stored canonical — no credential, D15). https only,
 except `http` on loopback hosts for local development.
 
 Packaging: one distribution, `girder-mcp-auth`. Base dependencies are `authlib`, `httpx` and `jinja2` —
@@ -336,20 +337,19 @@ of it; the open choices are at the end.
 | 7 | **stdio in proxy setups** | Not applicable. |
 | 8 | **Mix-up** | `iss` on every authorization response, success and error (D17); the Inspector checks it. |
 | 9 | **Localhost redirect impersonation** | The consent page shows the redirect host and warns on loopback, and a loopback request always gets the page, remembered grant or not (D7, D19). |
-| 10 | **CIMD trust policies** | An open server: any https `client_id` with a path; the publishing domain is shown next to the client's name (R4). No allowlist (open choice 3). |
+| 10 | **CIMD trust policies** | An open server: any https `client_id` with a path; the publishing domain is shown next to the client's name (R4). A deployment can list the hosts clients may come from instead (D25, built after this review). |
 | 11 | **Scope minimization** | Scopes are narrow, with no wildcard and never `core.user_auth` (D3). But a server requires all of its scopes up front, and `ScopeChallenge` names all of them in every challenge (open item 2) — what the page lists as common mistakes, harmless while a server's list is short and narrow. Consent that widens a grant is audited (`consent`). |
 
 Closed with it: **R11** (no benign double refresh seen in P4; reuse detection stays as D5) and
 **R14** (no CORS needed: Claude Code and the Inspector call `/token` outside a browser, and
 claude.ai, per its docs, from Anthropic's servers (P0.1) — to confirm with the claude.ai column).
 
-Open choices, none blocking P7:
+Open choices, none blocking P7 (the third was built as D25, 2026-12-15):
 1. Show the full redirect URI on the consent page, as the page asks of proxies, not only its host
    (D19). The host is the security signal, and the authorization spec asks only for it.
 2. Per-tool scopes in the resource library (`require_scope`, left out in P3), for an adopter
    whose scopes are broad enough that "all of them up front" matters (§11).
-3. A setting restricting CIMD clients to allowlisted domains, for a deployment that wants a
-   closed set of clients (§10).
+3. ~~A setting restricting CIMD clients to allowlisted domains~~ — built: D25.
 
 ### P0 — what must be verified before building
 
@@ -546,6 +546,8 @@ Nothing released. Built so far:
   `/token` and `/revoke` fetch no uncached `client_id`; `models.remove_unused_clients` covering
   CIMD; `ratelimit.audit` and the events it logs; `ratelimit.mask_secrets` on `auditLogger`;
   the `__Host-` browser cookie (R13).
+- D25 — `mcp_auth.client_hosts` (`settings.client_allowed`, `settings.dcr_enabled`,
+  `plugin.disconnect_unlisted_clients`, `cimd.client_host`), its field on the admin page.
 
 ## What was verified, and how
 

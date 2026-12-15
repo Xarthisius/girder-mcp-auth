@@ -38,6 +38,16 @@ def is_cimd_client_id(client_id):
     return parts.scheme == 'https' and bool(parts.hostname) and parts.path not in ('', '/')
 
 
+def client_host(client_id):
+    """Where a CIMD client's metadata is published: the host, and the port if the URL names one;
+    None for any other client ID (a DCR one). Pages show it next to the client's self-chosen name
+    (R4), and ``mcp_auth.client_hosts`` lists it (D25).
+    """
+    if not is_cimd_client_id(client_id):
+        return None
+    return urlsplit(client_id).netloc.rpartition('@')[2].lower()
+
+
 def _vetted_address(host, port):
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)

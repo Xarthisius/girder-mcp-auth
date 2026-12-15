@@ -29,13 +29,14 @@ from .server import (
     build_server,
     record_grant,
     resource_servers,
-    revoke_grant,
+    revoke_grants,
 )
 from .settings import (
     PluginSettings,
     admin_refused,
     api_url,
     continue_allowlist_problem,
+    dcr_enabled,
     get_issuer,
 )
 from .uri import LOOPBACK_HOSTS
@@ -334,7 +335,7 @@ class McpAuth(Resource):
     @access.public
     @describeRoute(Description('RFC 7591 dynamic client registration (public clients only).'))
     def register(self, params):
-        if not available() or not Setting().get(PluginSettings.DCR_ENABLED):
+        if not available() or not dcr_enabled():
             raise RestException('Not found.', 404)
         if ratelimit.over_limit('register', Setting().get(PluginSettings.DCR_RATE_LIMIT)):
             cherrypy.response.status = 429
@@ -418,9 +419,7 @@ class McpAuth(Resource):
                 'clientName': grant.get('clientName'),
                 # Shown next to the self-chosen name, as on the consent page (R4); None for a DCR
                 # client, whose name nothing vouches for.
-                'clientHost': urlsplit(grant['clientId']).hostname
-                if cimd.is_cimd_client_id(grant['clientId'])
-                else None,
+                'clientHost': cimd.client_host(grant['clientId']),
                 'resource': grant['resource'],
                 'resourceName': names.get(grant['resource'], grant['resource']),
                 'scope': grant['scope'],
@@ -441,7 +440,7 @@ class McpAuth(Resource):
         user = self.getCurrentUser()
         if grant['userId'] != user['_id'] and not user['admin']:
             raise AccessException('This grant belongs to another user.')
-        revoke_grant(grant['_id'])
+        revoke_grants([grant['_id']])
         # By the grant's user or an admin: the audit record's own userId says which.
         audit(
             'grant_disconnect',
