@@ -1,0 +1,46 @@
+name: Release
+
+# Push a tag such as v0.1.0 on main: the tests run on it, then the wheel and sdist (with the
+# built web client, which git does not hold) are attached to a GitHub release of that name.
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  test:
+    uses: ./.github/workflows/build-test.yaml
+    secrets: inherit
+
+  release:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0  # setuptools-scm reads the version from the tag
+    - name: Set up uv
+      uses: astral-sh/setup-uv@v7
+    - name: Set up Node
+      uses: actions/setup-node@v5
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: girder_mcp_auth/web_client/package-lock.json
+    - name: Build the web client
+      working-directory: girder_mcp_auth/web_client
+      run: npm ci && npm run build
+    - name: Build the wheel and sdist
+      run: uv build
+    - name: Check the wheel
+      # Without the web client the plugin does not load; the version must be the tag's.
+      run: |
+        wheel=dist/girder_mcp_auth-${GITHUB_REF_NAME#v}-py3-none-any.whl
+        unzip -l "$wheel" | grep -q 'girder_mcp_auth/web_client/dist/'
+    - name: Create the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
