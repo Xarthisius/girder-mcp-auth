@@ -93,6 +93,14 @@ def fetch_document(url):
         raise CimdError('Client metadata is not JSON') from None
 
 
+def client_name(value):
+    """A client's self-chosen name, for pages and the audit log; None unless a short string.
+
+    Both CIMD documents and DCR registrations come from anyone, and nothing else checks it.
+    """
+    return value if isinstance(value, str) and value.strip() and len(value) <= 100 else None
+
+
 def validate_document(url, doc):
     """Check a fetched document against the CIMD rules this server relies on; return metadata."""
     if not isinstance(doc, dict):
@@ -108,10 +116,9 @@ def validate_document(url, doc):
     method = doc.get('token_endpoint_auth_method', 'none')
     if method != 'none':
         raise CimdError('Only public clients are supported (token_endpoint_auth_method "none")')
-    name = doc.get('client_name')
     return {
         'client_id': url,
-        'client_name': name if isinstance(name, str) and name.strip() else None,
+        'client_name': client_name(doc.get('client_name')),
         'client_uri': doc.get('client_uri') if isinstance(doc.get('client_uri'), str) else None,
         'redirect_uris': uris,
         'grant_types': doc.get('grant_types'),

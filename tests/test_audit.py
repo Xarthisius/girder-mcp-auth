@@ -7,7 +7,9 @@ from girder import auditLogger
 from girder.models.setting import Setting
 from girder.models.user import User
 
+from girder_mcp_auth.models import McpClient
 from girder_mcp_auth.ratelimit import SECRET_PARAMS
+from girder_mcp_auth.server import Client
 from girder_mcp_auth.settings import PluginSettings
 
 from .conftest import CLI_CLIENT, RESOURCE, Browser
@@ -112,11 +114,13 @@ def requests_logged(records, endpoint):
     ]
 
 
-@pytest.mark.parametrize('name', ['x' * 101, {'nested': 'object'}, 7])
-def test_registration_logs_only_a_short_name(server, audited, name):
-    assert register(server, {**INSPECTOR, 'client_name': name}).status_int == 201
+@pytest.mark.parametrize('name', ['x' * 101, {'nested': 'object'}, 7, '  '])
+def test_registration_keeps_only_a_short_name(server, user, audited, name):
+    clientId = register(server, {**INSPECTOR, 'client_name': name}).json['client_id']
     [registered] = events(audited, 'client_register')
     assert registered['clientName'] is None
+    # Nor does it reach the client document, the grant or the pages.
+    assert Client(McpClient().findOne({'clientId': clientId})).name == clientId
 
 
 def test_secrets_are_masked_in_the_request_log(server, user, provider, audited):

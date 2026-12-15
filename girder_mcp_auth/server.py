@@ -574,17 +574,19 @@ class Registration(ClientRegistrationEndpoint):
             {
                 'clientId': client_info['client_id'],
                 'source': 'dcr',
-                'metadata': {**client_metadata, 'client_id': client_info['client_id']},
+                'metadata': {
+                    **client_metadata,
+                    'client_id': client_info['client_id'],
+                    'client_name': cimd.client_name(client_metadata.get('client_name')),
+                },
                 'created': utcnow(),
             }
         )
-        # From an anonymous caller, unchecked by authlib: only what is small enough to keep.
-        name = client_metadata.get('client_name')
         audit(
             'client_register',
             clientId=doc['clientId'],
-            clientName=name if isinstance(name, str) and len(name) <= 100 else None,
-            redirectUriCount=len(uris),
+            clientName=doc['metadata']['client_name'],
+            redirectUriCount=len(uris),  # not the URIs: an anonymous caller chooses how many
         )
         return Client(doc)
 
