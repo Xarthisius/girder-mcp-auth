@@ -303,6 +303,19 @@ def test_code_is_single_use_and_bound(server, user, provider):
     assert exchange(server, browser, redirect).json['error'] == 'invalid_grant'
 
 
+def test_code_needs_its_verifier(server, user, provider):
+    browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
+    redirect = browser.login_and_consent(user['login'])
+    resp = token_request(
+        server,
+        grant_type='authorization_code',
+        code=query(redirect)['code'],
+        client_id=CLI_CLIENT,
+        redirect_uri=CLI_REDIRECT,
+    )
+    assert resp.json['error'] == 'invalid_request'
+
+
 def test_code_issued_before_disconnect_is_refused(server, user, provider):
     browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
     redirect = browser.login_and_consent(user['login'])
