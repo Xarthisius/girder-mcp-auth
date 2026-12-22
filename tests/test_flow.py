@@ -228,7 +228,7 @@ def test_untrusted_redirect_errors_stay_here(server, overrides, reason):
 )
 def test_errors_redirect_to_the_client_after_sign_in(server, user, provider, overrides, error):
     """Not before: an anonymous redirect would let any registered client use Girder as an
-    open redirector (RFC 9700 §4.11.2, R15)."""
+    open redirector (RFC 9700 §4.11.2)."""
     browser = Browser(server)
     resp = browser.sign_in(user['login'], **overrides)
     assert resp.status_int == 302, body(resp)
