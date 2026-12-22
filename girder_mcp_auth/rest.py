@@ -25,7 +25,6 @@ from .ratelimit import audit
 from .scopes import mcp_scopes
 from .server import (
     GirderOAuth2Request,
-    Issuer,
     build_server,
     record_grant,
     resource_servers,
@@ -83,9 +82,7 @@ def _authorize_error(oauthRequest, error):
     """Redirect an error to the client when its redirect_uri is trusted, else show it here."""
     resp = SERVER.handle_error_response(oauthRequest, error)
     if resp.location:
-        # Raised before authlib's hooked response path, so iss is added here (D17).
-        Issuer().add_issuer_parameter(SERVER, resp)
-        _redirect(resp)
+        _redirect(resp)  # with iss, added by authlib's hook (D17)
     raise PageError('Cannot connect', error.get_error_description() or error.error, resp.status)
 
 

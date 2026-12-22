@@ -233,6 +233,9 @@ class S256CodeChallenge(CodeChallenge):
             )
         return super().validate_code_challenge(grant, redirect_uri)
 
+    def is_code_challenge_required(self, request):
+        return True
+
     def get_authorization_code_challenge(self, code):
         return code['codeChallenge']
 
@@ -425,7 +428,13 @@ def record_grant(user, client, resource, scopes):
 
 
 def make_token(
-    grant_type, client, user=None, scope=None, expires_in=None, include_refresh_token=True
+    grant_type,
+    client,
+    user=None,
+    scope=None,
+    expires_in=None,
+    include_refresh_token=True,
+    request=None,
 ):
     token = {
         'token_type': 'Bearer',
@@ -556,7 +565,7 @@ class Registration(ClientRegistrationEndpoint):
     def get_server_metadata(self):
         return build_metadata(get_issuer())
 
-    def generate_client_info(self, request):
+    def generate_client_info(self, request, client_metadata):
         # Public clients only (D6): no secret at all. A "client_secret": null fails the TypeScript
         # SDK's schema (the MCP Inspector), and RFC 7591 needs the expiry only with a secret.
         return {
@@ -599,7 +608,7 @@ class Issuer(IssuerParameter):
 
 def build_server():
     server = Server()
-    server.register_grant(AuthorizationCodeGrant, [S256CodeChallenge(required=True)])
+    server.register_grant(AuthorizationCodeGrant, [S256CodeChallenge()])
     server.register_grant(RefreshTokenGrant)
     server.register_endpoint(Revocation)
     server.register_endpoint(Registration)

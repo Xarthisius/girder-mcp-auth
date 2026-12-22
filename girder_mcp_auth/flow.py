@@ -48,7 +48,12 @@ def _browser_id():
 
 
 def create_request(query, grant):
-    """Store a validated authorization request and bind it to this browser."""
+    """Store an authorization request and bind it to this browser.
+
+    An anonymous user's request may hold an error that authlib defers until after sign-in
+    (RFC 9700 §4.11.2), so it may lack the scopes and resource; the consent page validates the
+    request again, with the user, and redirects that error to the client then.
+    """
     request = grant.request
     requestId = secrets.token_urlsafe(24)
     browserId = _browser_id() or secrets.token_urlsafe(32)
@@ -59,8 +64,8 @@ def create_request(query, grant):
             'query': query,
             'clientId': request.client.get_client_id(),
             'redirectUri': request.payload.redirect_uri,
-            'scope': request.mcp_scopes,
-            'resource': request.mcp_resource,
+            'scope': getattr(request, 'mcp_scopes', None),
+            'resource': getattr(request, 'mcp_resource', None),
             'browserHash': hash_secret(browserId),
             'csrf': secrets.token_urlsafe(32),
             'userId': None,

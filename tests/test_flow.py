@@ -226,13 +226,23 @@ def test_untrusted_redirect_errors_stay_here(server, overrides, reason):
         ({'response_type': 'token'}, 'unsupported_response_type'),
     ],
 )
-def test_errors_redirect_to_the_client_with_iss(server, overrides, error):
-    resp = Browser(server).authorize(**overrides)
+def test_errors_redirect_to_the_client_after_sign_in(server, user, provider, overrides, error):
+    """Not before: an anonymous redirect would let any registered client use Girder as an
+    open redirector (RFC 9700 §4.11.2)."""
+    browser = Browser(server)
+    resp = browser.sign_in(user['login'], **overrides)
     assert resp.status_int == 302, body(resp)
     params = query(resp)
     assert params['error'] == error
     assert params['iss'] == ISSUER
     assert params['state'] == 'xyz'
+
+
+@pytest.mark.parametrize('overrides', [{'scope': 'core.user_auth'}, {'response_type': 'token'}])
+def test_errors_wait_for_sign_in(server, overrides):
+    resp = Browser(server).authorize(**overrides)
+    assert resp.status_int == 200, body(resp)  # the sign-in page, not a redirect to the client
+    assert 'Sign in' in body(resp)
 
 
 def test_deny(server, user, provider):
@@ -291,6 +301,19 @@ def test_code_is_single_use_and_bound(server, user, provider):
     # A wrong PKCE verifier spends the code too.
     browser.verifier = verifier
     assert exchange(server, browser, redirect).json['error'] == 'invalid_grant'
+
+
+def test_code_needs_its_verifier(server, user, provider):
+    browser = Browser(server, {'girderToken': Token().createToken(user)['_id']})
+    redirect = browser.login_and_consent(user['login'])
+    resp = token_request(
+        server,
+        grant_type='authorization_code',
+        code=query(redirect)['code'],
+        client_id=CLI_CLIENT,
+        redirect_uri=CLI_REDIRECT,
+    )
+    assert resp.json['error'] == 'invalid_request'
 
 
 def test_code_issued_before_disconnect_is_refused(server, user, provider):

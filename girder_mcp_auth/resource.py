@@ -9,6 +9,7 @@ token verifier, the ``scope`` those challenges lack, and a Girder client acting 
 import hashlib
 import json
 import logging
+import re
 
 import httpx2
 from cachetools import TTLCache
@@ -98,7 +99,7 @@ class IntrospectionVerifier:
 class ScopeChallenge:
     """ASGI middleware for scopes: answers a call to a tool whose scopes the token lacks
     ``403 insufficient_scope``, and names scopes in each ``401``/``403`` challenge, as the MCP
-    spec asks; the SDK checks only the server's scopes, and names none. A client steps up a token
+    spec asks; the SDK checks only the server's scopes, and names too few. A client steps up a token
     only when the ``403`` names the scopes (the MCP Inspector; checked in P4).
 
     The scopes named are the token's own plus those the request needs, so a client asking for
@@ -133,7 +134,7 @@ class ScopeChallenge:
         async def send_with_scopes(message):
             if message['type'] == 'http.response.start' and message['status'] in (401, 403):
                 message['headers'] = [
-                    (key, value + param if self._lacks_scope(key, value) else value)
+                    (key, self._with_scopes(value, param) if key == b'www-authenticate' else value)
                     for key, value in message.get('headers', [])
                 ]
             await send(message)
@@ -141,11 +142,11 @@ class ScopeChallenge:
         await app(scope, receive, send_with_scopes)
 
     @staticmethod
-    def _lacks_scope(key, value):
-        # Only the SDK's Bearer challenges, and not once a later SDK names the scopes itself.
-        return (
-            key == b'www-authenticate' and value.startswith(b'Bearer ') and b'scope=' not in value
-        )
+    def _with_scopes(value, param):
+        # The SDK (2.4+) names only the scopes it requires on a 403; ours replace them.
+        if not value.startswith(b'Bearer '):
+            return value
+        return re.sub(rb', scope="[^"]*"', b'', value) + param
 
 
 async def _read_request(receive):
