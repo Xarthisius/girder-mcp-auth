@@ -14,21 +14,21 @@ users, with the access each user approves. Two halves, one package:
 An MCP access token is a Girder token with narrow scopes (never `core.user_auth`), bound to one MCP
 server. Requires Girder 5.0.25 or later.
 
-[`docs/how-it-works.html`](docs/how-it-works.html) animates the whole flow, from the first tool call
+[`docs/how-it-works.html`](https://github.com/Xarthisius/girder-mcp-auth/blob/main/docs/how-it-works.html) animates the whole flow, from the first tool call
 to a disconnect, and ranks the design decisions that carry the security. Open it in a browser.
 
 ## Install
 
-Releases are on [GitHub](https://github.com/Xarthisius/girder-mcp-auth/releases). Install the
-**wheel** for the plugin: it carries the built web client, which a git checkout does not have, and
-without it the plugin does not load.
+Releases are on [PyPI](https://pypi.org/project/girder-mcp-auth/) and
+[GitHub](https://github.com/Xarthisius/girder-mcp-auth/releases). Both carry the built web client,
+which a git checkout does not have, and without it the plugin does not load.
 
 ```bash
 # On Girder: the plugin
-pip install "girder-mcp-auth[plugin] @ https://github.com/Xarthisius/girder-mcp-auth/releases/download/v0.1.0/girder_mcp_auth-0.1.0-py3-none-any.whl"
+pip install 'girder-mcp-auth[plugin]'
 
-# In an MCP server: the resource library (no Girder; a git URL is fine)
-pip install "girder-mcp-auth[resource] @ git+https://github.com/Xarthisius/girder-mcp-auth@v0.1.0"
+# In an MCP server: the resource library (no Girder)
+pip install 'girder-mcp-auth[resource]'
 ```
 
 From a checkout, build the web client before installing the plugin:
@@ -105,8 +105,8 @@ mcp.run('streamable-http', host='0.0.0.0', port=8000, streamable_http_path='/mcp
   for them and retry.
 - `api_url='http://girder:8080/api/v1'` reaches Girder somewhere other than `girder_url` (in a
   cluster, say); the issuer is still `girder_url`'s origin.
-- [`examples/whoami_server.py`](examples/whoami_server.py) is a complete server, with a
-  [Dockerfile](examples/Dockerfile).
+- [`examples/whoami_server.py`](https://github.com/Xarthisius/girder-mcp-auth/blob/main/examples/whoami_server.py) is a complete server, with a
+  [Dockerfile](https://github.com/Xarthisius/girder-mcp-auth/blob/main/examples/Dockerfile).
 
 ### Scopes and your Girder endpoints
 
@@ -157,5 +157,5 @@ python -m venv .venv && .venv/bin/pip install -e '.[test]'
 .venv/bin/pytest          # needs MongoDB on localhost:27017 and Redis
 ```
 
-[`PLAN.md`](PLAN.md) holds the design decisions, what was verified with which clients, and the
+[`PLAN.md`](https://github.com/Xarthisius/girder-mcp-auth/blob/main/PLAN.md) holds the design decisions, what was verified with which clients, and the
 open risks.

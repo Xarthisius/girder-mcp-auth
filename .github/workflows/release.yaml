@@ -1,8 +1,10 @@
 name: Release
 
 # Push a tag such as v0.1.0 on main: the tests run on it, then the wheel and sdist they built
-# (with the web client, which git does not hold) are attached to a GitHub release of that name.
-# A tag with letters in its version, such as v0.2.0rc1, makes a pre-release.
+# (with the web client, which git does not hold) are attached to a GitHub release of that name
+# and uploaded to PyPI. A tag with letters in its version, such as v0.2.0rc1, makes a pre-release.
+# PyPI trusts this workflow through a trusted publisher (repo, release.yaml, environment pypi), so
+# no token is stored.
 on:
   push:
     tags:
@@ -40,3 +42,18 @@ jobs:
         prerelease=
         [[ ${GITHUB_REF_NAME#v} == *[a-z]* ]] && prerelease=--prerelease
         gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes $prerelease
+
+  pypi:
+    needs: release
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+    - name: Download the wheel and sdist
+      uses: actions/download-artifact@v8
+      with:
+        name: dist
+        path: dist/
+    - name: Publish to PyPI
+      uses: pypa/gh-action-pypi-publish@release/v1
