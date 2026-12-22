@@ -447,10 +447,6 @@ def make_token(
 
 
 class Server(AuthorizationServer):
-    # authlib 1.10 holds an anonymous user's request error until after sign-in (RFC 9700
-    # §4.11.2); /authorize still raises it at once, so the redirect goes out right away (R15).
-    defer_anonymous_errors = False
-
     def query_client(self, client_id):
         return query_client(client_id)
 

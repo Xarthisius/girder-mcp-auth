@@ -226,13 +226,23 @@ def test_untrusted_redirect_errors_stay_here(server, overrides, reason):
         ({'response_type': 'token'}, 'unsupported_response_type'),
     ],
 )
-def test_errors_redirect_to_the_client_with_iss(server, overrides, error):
-    resp = Browser(server).authorize(**overrides)
+def test_errors_redirect_to_the_client_after_sign_in(server, user, provider, overrides, error):
+    """Not before: an anonymous redirect would let any registered client use Girder as an
+    open redirector (RFC 9700 §4.11.2, R15)."""
+    browser = Browser(server)
+    resp = browser.sign_in(user['login'], **overrides)
     assert resp.status_int == 302, body(resp)
     params = query(resp)
     assert params['error'] == error
     assert params['iss'] == ISSUER
     assert params['state'] == 'xyz'
+
+
+@pytest.mark.parametrize('overrides', [{'scope': 'core.user_auth'}, {'response_type': 'token'}])
+def test_errors_wait_for_sign_in(server, overrides):
+    resp = Browser(server).authorize(**overrides)
+    assert resp.status_int == 200, body(resp)  # the sign-in page, not a redirect to the client
+    assert 'Sign in' in body(resp)
 
 
 def test_deny(server, user, provider):
