@@ -114,13 +114,20 @@ def requests_logged(records, endpoint):
     ]
 
 
-@pytest.mark.parametrize('name', ['x' * 101, {'nested': 'object'}, 7, '  '])
+@pytest.mark.parametrize('name', ['x' * 101, '  '])
 def test_registration_keeps_only_a_short_name(server, user, audited, name):
     clientId = register(server, {**INSPECTOR, 'client_name': name}).json['client_id']
     [registered] = events(audited, 'client_register')
     assert registered['clientName'] is None
     # Nor does it reach the client document, the grant or the pages.
     assert Client(McpClient().findOne({'clientId': clientId})).name == clientId
+
+
+@pytest.mark.parametrize('name', [{'nested': 'object'}, 7])
+def test_registration_refuses_a_name_that_is_not_a_string(server, audited, name):
+    resp = register(server, {**INSPECTOR, 'client_name': name})
+    assert resp.json['error'] == 'invalid_client_metadata'
+    assert events(audited, 'client_register') == []
 
 
 def test_secrets_are_masked_in_the_request_log(server, user, provider, audited):

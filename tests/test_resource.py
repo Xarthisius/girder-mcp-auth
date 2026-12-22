@@ -259,7 +259,11 @@ def test_tool_scopes_malformed_request(mcp_server, user, make_mcp_token, body):
     ('challenge', 'expected'),
     [
         (b'Bearer error="invalid_token"', b'Bearer error="invalid_token", scope="a b"'),
-        (b'Bearer scope="c"', b'Bearer scope="c"'),  # a later SDK naming them itself
+        # The SDK's own (mcp 2.4+), replaced.
+        (
+            b'Bearer error="insufficient_scope", scope="c"',
+            b'Bearer error="insufficient_scope", scope="a b"',
+        ),
         (b'Basic realm="x"', b'Basic realm="x"'),  # not a Bearer challenge
     ],
 )
